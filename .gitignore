@@ -1,0 +1,5 @@
+.venv
+.idea
+test.db
+faq_cache_with_embeddings.json
+zappa_settings.json
