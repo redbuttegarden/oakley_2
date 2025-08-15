@@ -1,4 +1,5 @@
 import logging
+import time
 from datetime import datetime, timedelta
 from uuid import UUID
 
@@ -12,8 +13,8 @@ from auth import TokenService, authenticate, get_user_from_api_key
 from models import UserToken, User, RefreshToken
 from utils import get_db, hash_password, verify_password
 
-FORMAT = '%(asctime)s %(clientip)-15s %(user)-8s %(message)s'
-logging.basicConfig(format=FORMAT)
+FORMAT = '%(asctime)s %(message)s'
+logging.basicConfig(format=FORMAT, level=logging.INFO, datefmt='%Y-%m-%d %H:%M:%S')
 
 logger = logging.getLogger(__name__)
 
@@ -104,9 +105,9 @@ async def chat(request: Request, user_id: int = Depends(get_user_from_api_key)) 
 
     try:
         data : dict = await request.json()
-        print("Received data:", data)
+        logger.info("Received data:", data)
     except Exception as e:
-        print("Error parsing JSON:", e)
+        logger.error("Error parsing JSON:", e)
         raise HTTPException(status_code=400, detail="Invalid JSON")
 
     user_input : str = data.get("message", "")
@@ -114,9 +115,25 @@ async def chat(request: Request, user_id: int = Depends(get_user_from_api_key)) 
     if not user_input or not session_uuid:
         raise HTTPException(status_code=400, detail="Missing message or session UUID")
 
+    # For testing purposes, return a static response so we don't burn API credits
+    testing = False
+    if testing:
+        # Simulate the time it takes to process the user's input
+        time.sleep(2.5)
+        return JSONResponse(content={"response": "Testing", "suggested_questions": [
+                "Let's explore more about this topic.",
+                "What else can you help me with?",
+                "Tell me what concerts are going on."
+            ]})
+
     # Get the response from the chatbot
     response : dict = get_response(user_input, session_uuid)
-    data : dict = {"response": response["response"],
-                   "suggested_questions": response["suggested_questions"]
-                   }
+    try:
+        data : dict = {"response": response["response"],
+                       "suggested_questions": response["suggested_questions"]
+                       }
+    except KeyError:
+        logger.error("Response missing required keys:", response)
+        raise HTTPException(status_code=500, detail="There was a problem generating the response from the chatbot.")
+
     return JSONResponse(content=data)
