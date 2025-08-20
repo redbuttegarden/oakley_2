@@ -1,0 +1,153 @@
+import json
+import logging
+import pytz
+from datetime import datetime
+from typing import List, Optional
+
+from rapidfuzz import fuzz, process
+from pydantic import Field
+
+from atomic_agents import BaseIOSchema, BaseTool, BaseToolConfig
+
+logger = logging.getLogger(__name__)
+
+
+################
+# INPUT SCHEMA #
+################
+class ConcertCacheToolInputSchema(BaseIOSchema):
+    """
+    Schema for input to a tool for getting Red Butte Garden Concert events.
+    Returns a list of concert events
+    """
+
+    name: str = Field(..., description="Name of concert event.")
+
+
+####################
+# OUTPUT SCHEMA(S) #
+####################
+class ConcertCacheSearchResultItemSchema(BaseIOSchema):
+    """This schema represents a single concert event result item"""
+
+    name: str = Field(..., description="The name of the event")
+    start_time: datetime = Field(..., description="The start time of the event")
+
+
+class ConcertCacheSearchToolOutputSchema(BaseIOSchema):
+    """This schema represents the output of the concert cache search tool."""
+
+    results: List[ConcertCacheSearchResultItemSchema] = Field(..., description="List of concert search result items")
+
+
+##############
+# TOOL LOGIC #
+##############
+class ConcertCacheSearchToolConfig(BaseToolConfig):
+    max_results: int = 10
+
+
+class ConcertCacheSearchTool(BaseTool[ConcertCacheToolInputSchema, ConcertCacheSearchToolOutputSchema]):
+    """
+    Tool for performing searches on the cache of Concert events.
+
+    Attributes:
+        input_schema (ConcertCacheToolInputSchema): The schema for the input data.
+        output_schema (ConcertCacheSearchToolOutputSchema): The schema for the output data.
+        max_results (int): The maximum number of search results to return.
+    """
+
+    def __init__(self, config: ConcertCacheSearchToolConfig = ConcertCacheSearchToolConfig()):
+        """
+        Initializes the ConcertCacheSearchTool.
+
+        Args:
+            config (ConcertCacheSearchToolConfig):
+                Configuration for the tool such as max results.
+        """
+        super().__init__(config)
+        self.max_results = config.max_results
+
+    def run(self, params: ConcertCacheToolInputSchema, max_results: Optional[int] = None) -> ConcertCacheSearchToolOutputSchema:
+        """
+        Runs the ConcertCacheSearchTool with the given parameters.
+
+        Args:
+            params (ConcertCacheToolInputSchema): The input parameters for the tool, adhering to the input schema.
+            max_results (Optional[int]): The maximum number of search results to return.
+
+        Returns:
+            ConcertCacheSearchToolOutputSchema: The output of the tool, adhering to the output schema.
+
+        Raises:
+            Exception: If the search fails.
+        """
+
+
+        # Load the JSON file
+        with open('cache/concert_cache.json', 'r') as file:
+            concerts = json.load(file)
+
+        # Extract concert names
+        concert_names = [concert['name'] for concert in concerts]
+
+        # Define your search parameters
+        search_string = params.name
+
+        # Use rapidfuzz to find the best matches
+        matches = process.extract(search_string, concert_names, scorer=fuzz.partial_ratio, limit=10)
+        
+        # Create a mapping of name to score
+        score_map = {match[0]: match[1] for match in matches}
+
+        logger.info(f'Concert match score map: {score_map}')
+
+        # Filter concerts by name and optionally date
+        matched_concerts = []
+        mountain_tz = pytz.timezone('US/Mountain')
+        for concert in concerts:
+            name = concert.get('name')
+
+            if name in score_map:
+                concert['score'] = score_map[name]
+                # Convert concert startTime from UTC to MST
+                start_time = datetime.strptime(concert['startTime'], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=pytz.UTC)
+                concert['startTime'] = start_time.astimezone(mountain_tz)
+                matched_concerts.append(concert)
+
+        # Sort by score descending
+        sorted_results = sorted(matched_concerts, key=lambda x: x.get("score", 0), reverse=True)
+
+        filtered_results = sorted_results[: max_results or self.max_results]
+
+        return ConcertCacheSearchToolOutputSchema(
+            results=[
+                ConcertCacheSearchResultItemSchema(
+                    name=result["name"], start_time=result["startTime"],
+                )
+                for result in filtered_results
+            ],
+        )
+
+
+#################
+# EXAMPLE USAGE #
+#################
+if __name__ == "__main__":
+    from rich.console import Console
+    from dotenv import load_dotenv
+
+    load_dotenv()
+    rich_console = Console()
+
+    search_tool_instance = ConcertCacheSearchTool(
+        config=ConcertCacheSearchToolConfig(max_results=5)
+    )
+
+    search_input = ConcertCacheToolInputSchema(
+        name="Keb' Mo'",
+    )
+
+    output = search_tool_instance.run(search_input)
+
+    rich_console.print(output)

@@ -105,7 +105,7 @@ async def chat(request: Request, user_id: int = Depends(get_user_from_api_key)) 
 
     try:
         data : dict = await request.json()
-        logger.info("Received data:", data)
+        logger.info(f"Received data: {data}")
     except Exception as e:
         logger.error("Error parsing JSON:", e)
         raise HTTPException(status_code=400, detail="Invalid JSON")

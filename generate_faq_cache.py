@@ -31,12 +31,12 @@ logger.info(f"Example FAQ: {faqs[0]}")
 
 # Generate embeddings and store data
 for faq in faqs:
-    faq['embedding'] = get_embedding(faq['question'])
+    faq['embedding'] = get_embedding(faq['question'] + " " + faq['answer'])
     logger.info(f"Generated embedding for FAQ: {faq['question']}")
     logger.info(f"Embedding: {faq['embedding']}")
 
 # Save to JSON file
-with open('faq_cache_with_embeddings.json', 'w') as f:
+with open('cache/faq_cache_with_embeddings.json', 'w') as f:
     json.dump(faqs, f)
 
 print("FAQ cache with embeddings generated successfully.")

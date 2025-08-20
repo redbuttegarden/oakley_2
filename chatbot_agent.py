@@ -8,20 +8,47 @@ import boto3
 import instructor
 import openai
 from atomic_agents import AtomicAgent, BasicChatInputSchema, AgentConfig
-from atomic_agents.context import ChatHistory, SystemPromptGenerator
+from atomic_agents.context import (
+    ChatHistory,
+    SystemPromptGenerator,
+    BaseDynamicContextProvider,
+)
 from instructor.exceptions import InstructorRetryException
 
-from chatbot_schemas import CustomOutputSchema
+from chatbot_schemas import CustomOutputSchema, ConcertInfoOutputSchema
 from embedding_utils import get_embedding, cosine_similarity
+
+from tools.get_concert_events_from_cache import (
+    ConcertCacheSearchTool,
+    ConcertCacheSearchToolConfig,
+    ConcertCacheToolInputSchema,
+    ConcertCacheSearchToolOutputSchema,
+)
 
 dynamodb = boto3.resource("dynamodb")
 table = dynamodb.Table("ChatbotMemory")
 
+FAQ_SIMILARITY_THRESHOLD = 0.4
+
 logger = logging.getLogger(__name__)
 
 
-def find_most_relevant_faq(user_input: str, faq_data: list[dict[str, str]], similarity_threshold: float = 0.65) -> \
-        Optional[dict[str, str]]:
+class ConcertCacheSearchResultsProvider(BaseDynamicContextProvider):
+    def __init__(
+        self, title: str, search_results: ConcertCacheSearchToolOutputSchema | Exception
+    ):
+        super().__init__(title=title)
+        self.search_results = search_results
+
+    def get_info(self) -> str:
+        return f"{self.title}: {self.search_results}"
+
+
+def find_most_relevant_faq(
+    user_input: str,
+    faq_data: list[dict[str, str]],
+    similarity_threshold: float = FAQ_SIMILARITY_THRESHOLD,
+) -> Optional[dict[str, str]]:
     """
     Given a user input and a list of FAQ data, find the most relevant FAQ item and return it.
     :param similarity_threshold: Threshold for similarity between user input and FAQ data
@@ -38,15 +65,17 @@ def find_most_relevant_faq(user_input: str, faq_data: list[dict[str, str]], simi
         return None
 
     for faq in faq_data:
-        faq_embedding = faq['embedding']
+        faq_embedding = faq["embedding"]
         similarity = cosine_similarity(user_embedding, faq_embedding)
 
         if similarity > max_similarity:
-            most_similar_question = faq['question']
+            most_similar_question = faq["question"]
             max_similarity = similarity
             best_faq = faq
 
-    logger.info(f"Similarity between user input and most similar FAQ: {most_similar_question}: {max_similarity}")
+    logger.info(
+        f"Similarity between user input and most similar FAQ: {most_similar_question}: {max_similarity}"
+    )
 
     if max_similarity < similarity_threshold:
         return None
@@ -60,7 +89,9 @@ def load_user_history(session_uuid: UUID) -> ChatHistory:
     :param session_uuid: UUID for tracking a unique end-user session.
     :return: List of chat messages, or None if not found
     """
-    history = ChatHistory(max_messages=10)  # Use a low number here to reduce token cost of model reasoning
+    history = ChatHistory(
+        max_messages=10
+    )  # Use a low number here to reduce token cost of model reasoning
     response = table.get_item(Key={"session_uuid": session_uuid})
     serialized_history = response.get("Item", {}).get("history", None)
 
@@ -102,42 +133,102 @@ def get_response(user_input: str, session_uuid: UUID) -> dict[str, str]:
     history: ChatHistory = load_user_history(session_uuid)
     print("User history:", history.get_history())
 
-    faq_data: list = load_faq_data('faq_cache_with_embeddings.json')
+    # Initialize the ConcertCacheSearchTool
+    concert_cache_search_tool = ConcertCacheSearchTool(
+        config=ConcertCacheSearchToolConfig(max_results=5)
+    )
 
-    best_faq: Optional[dict[str, str]] = find_most_relevant_faq(user_input, faq_data)
+    # OpenAI client setup using the Instructor library
+    client = instructor.from_openai(openai.OpenAI(api_key=os.getenv("OPENAI_API_KEY")))
+
+    # Custom system prompt
+    concert_info_system_prompt_generator = SystemPromptGenerator(
+        background=[
+            "This assistant is a knowledgeable AI designed to extract the names and dates of concerts from given input.",
+            "It the input is provided by users visiting the website of Red Butte Garden & Arboretum, a botanical Garden in Salt Lake City, Utah.",
+            "Red Butte Garden is a concert venue.",
+        ],
+        steps=[
+            "Analyze the user's input to understand the context and intent.",
+            "Extract the names of any concerts that were mentioned by the user.",
+        ],
+        output_instructions=[
+            "Respond with only the name of the concert mentioned by the user",
+        ],
+    )
+
+    # Use the ConcertInfoAgent to extract the name of any concerts and dates in the user input
+    concert_info_agent = AtomicAgent[BasicChatInputSchema, ConcertInfoOutputSchema](
+        config=AgentConfig(
+            client=client,
+            model="gpt-5-nano-2025-08-07",
+            system_prompt_generator=concert_info_system_prompt_generator,
+            history=history,
+        )
+    )
 
     input_schema = BasicChatInputSchema(chat_message=user_input)
 
+    # Process the user's input through the agent
+    try:
+        concert_info_agent_response = concert_info_agent.run(input_schema)
+        logger.info(f'Concert Cache Info Agent Response: {concert_info_agent_response}')
+    except InstructorRetryException as e:
+        logger.error("Concert Cache Info Agent Retry exception:", e)
+
+    # Perform searches using the generated queries
+    try:
+        concert_cache_search_input = ConcertCacheToolInputSchema(name=concert_info_agent_response.concert_name)
+    except KeyError as e:
+        logger.error(f'Error trying to access concert name from output of Concert Cache Info Agent: {e}')
+
+    if concert_cache_search_input:
+        try:
+            search_results = concert_cache_search_tool.run(concert_cache_search_input)
+            logger.info(f"Concert cache search results: {search_results}")
+            search_results_provider = ConcertCacheSearchResultsProvider(
+                "Concert Info Search Results", search_results
+            )
+        except Exception as e:
+            logger.warning(f"Concert cache search failed: {e}")
+            search_results_provider = ConcertCacheSearchResultsProvider("Search Failed", e)
+
+    faq_data: list = load_faq_data("cache/faq_cache_with_embeddings.json")
+
+    best_faq: Optional[dict[str, str]] = find_most_relevant_faq(user_input, faq_data)
+
     faq_answer: str = ""
     if best_faq:
-        faq_answer: str = best_faq['answer']
+        faq_answer: str = best_faq["answer"]
 
     if history.get_message_count() == 0:
         # Initialize history with an initial message from the assistant
         initial_message = CustomOutputSchema(
             chat_message="Hello! How can I assist you today?",
-            suggested_user_questions=["What can you do?", "Tell me about how you were made"],
+            suggested_user_questions=[
+                "What can you do?",
+                "Tell me about how you were made",
+            ],
         )
         history.add_message("assistant", initial_message)
-
-    # OpenAI client setup using the Instructor library
-    client = instructor.from_openai(openai.OpenAI(api_key=os.getenv("OPENAI_API_KEY")))
 
     background = [
         "This assistant is a knowledgeable AI designed to be helpful, friendly, and informative.",
         "It provides assistance to users visiting the website of Red Butte Garden & Arboretum, a botanical Garden in Salt Lake City, Utah.",
-        "Red Butte Garden also functions as popular local concert venue and is a part of the University of Utah."
+        "Red Butte Garden also functions as popular local concert venue and is a part of the University of Utah.",
     ]
 
     if faq_answer:
         background.append(
-            f'A relevant answer from Red Butte Garden\'s concert FAQ is provided as follow. Reference it when providing your response: {faq_answer}.')
+            f"A relevant answer from Red Butte Garden's concert FAQ is provided as follows: {faq_answer}."
+        )
 
     # Custom system prompt
     system_prompt_generator = SystemPromptGenerator(
         background=background,
         steps=[
             "Analyze the user's input to understand the context and intent.",
+            "Use any context provided by Concert Info Search Results to get the latest information about Red Butte Garden's concert events",
             "Formulate a relevant and informative response based on the assistant's knowledge.",
             "Generate 3 suggested follow-up questions for the user to explore the topic further.",
         ],
@@ -147,6 +238,9 @@ def get_response(user_input: str, session_uuid: UUID) -> dict[str, str]:
             "Focus answers to those that are relevant to visitors of Red Butte Garden & Arboretum. Politely decline to answer questions that are obviously not related to the botanical garden, it's event programming, or it's Outdoor Concert Series.",
             "Conclude each response with 3 relevant suggested questions for the user.",
         ],
+        context_providers={
+            "Latest concert information search results": search_results_provider
+        }
     )
 
     # Agent setup with specified configuration and custom output schema
@@ -155,7 +249,7 @@ def get_response(user_input: str, session_uuid: UUID) -> dict[str, str]:
             client=client,
             model="gpt-5-nano-2025-08-07",
             system_prompt_generator=system_prompt_generator,
-            history=history
+            history=history,
         )
     )
 

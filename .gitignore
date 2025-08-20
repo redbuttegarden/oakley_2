@@ -1,5 +1,10 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+
 .venv
 .idea
+.vscode
 test.db
-faq_cache_with_embeddings.json
+cache/
 zappa_settings.json

@@ -41,8 +41,6 @@ def get_user_from_api_key(
         x_api_key: str = Header(...),
         db: Session = Depends(get_db)
 ) -> int:
-    print("Getting user from API key")
-
     # Verify and decode the token
     user_data = TokenService.verify_token(x_api_key)
     if not user_data:
