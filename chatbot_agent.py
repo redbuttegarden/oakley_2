@@ -167,6 +167,9 @@ def get_response(user_input: str, session_uuid: UUID) -> dict[str, str]:
             model="gpt-5-nano-2025-08-07",
             system_prompt_generator=concert_info_system_prompt_generator,
             history=history,
+            model_api_parameters={
+                "store": True,
+            }
         )
     )
 
@@ -268,6 +271,7 @@ Today is {todays_date_string}
         ],
         output_instructions=[
             "Provide clear, concise, and accurate information in response to user queries.",
+            "Do not offer to perform additional tasks",
             "Maintain a friendly and professional tone throughout the conversation.",
             "Focus answers to those that are relevant to visitors of Red Butte Garden & Arboretum. Politely decline to answer questions that are obviously not related to the botanical garden, it's event programming, or it's Outdoor Concert Series.",
             "Conclude each response with 3 relevant suggested follow-up prompts. Phrase the prompts as if they were being asked by the user.",
@@ -284,6 +288,9 @@ Today is {todays_date_string}
             model="gpt-5-nano-2025-08-07",
             system_prompt_generator=system_prompt_generator,
             history=history,
+            model_api_parameters={
+                "store": True,
+            }
         )
     )
 
