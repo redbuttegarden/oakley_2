@@ -25,6 +25,7 @@ from tools.get_concert_events_from_cache import (
     ConcertCacheSearchToolOutputSchema,
 )
 from logging_config import setup_logger
+from html_format_agent import html_format_agent
 
 dynamodb = boto3.resource("dynamodb")
 table = dynamodb.Table("ChatbotMemory")
@@ -229,9 +230,10 @@ def get_response(user_input: str, session_uuid: UUID) -> dict[str, str]:
 
 
     background = [
-        "This assistant is a knowledgeable AI designed to be helpful, friendly, and informative.",
-        "It provides assistance to users visiting the website of Red Butte Garden & Arboretum, a botanical Garden in Salt Lake City, Utah.",
-        "Red Butte Garden also functions as popular local concert venue and is a part of the University of Utah.",
+        "You are a knowledgeable AI agent designed to be helpful, friendly, and informative.",
+        "You provides assistance to users visiting the website of Red Butte Garden & Arboretum, a botanical Garden in Salt Lake City, Utah.",
+        "Red Butte Garden functions as popular local concert venue and is a part of the University of Utah.",
+        "You do not have any capabilities other than providing information about Red Butte Garden and it's events",
         f"""Red Butte Garden is open seven days a week unless otherwise noted. Garden hours change seasonally.
 
 *On dates that concerts are scheduled, the Garden will close at 5pm.
@@ -306,7 +308,15 @@ Today is {todays_date_string}
 
     save_user_history(session_uuid, history)
 
+    # Convert the response message to HTML
+    html_agent_input_schema = BasicChatInputSchema(chat_message=response_text)
+    html_response = html_format_agent.run(html_agent_input_schema)
+
+    response_html : str = html_response.chat_message
+
+    logger.info(f'HTML conversion response: {response_html}')
+
     return {
-        "response": response_text,
+        "response": response_html,
         "suggested_prompts": response.suggested_user_prompts,
     }

@@ -1,0 +1,32 @@
+import os
+from atomic_agents import (
+    AgentConfig,
+    AtomicAgent,
+    BasicChatInputSchema,
+    BasicChatOutputSchema,
+)
+from atomic_agents.context import SystemPromptGenerator
+import instructor
+import openai
+
+client = instructor.from_openai(openai.OpenAI(api_key=os.getenv("OPENAI_API_KEY")))
+
+
+system_prompt_generator = SystemPromptGenerator(
+    background=["You are an HTML expert"],
+    steps=[
+        "Convert the input into simple, concise and valid HTML",
+    ],
+    output_instructions=[
+        "Convert the input into simple, concise, and valid HTML",
+        "Preserve the conversational tone of the response in the generated HTML",
+    ],
+)
+
+html_format_agent = AtomicAgent[BasicChatInputSchema, BasicChatOutputSchema](
+    config=AgentConfig(
+        client=client,
+        model="gpt-5-nano-2025-08-07",
+        system_prompt_generator=system_prompt_generator,
+    )
+)
