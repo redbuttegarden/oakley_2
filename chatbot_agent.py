@@ -1,5 +1,5 @@
+from datetime import date
 import json
-import logging
 import os
 from typing import Optional
 from uuid import UUID
@@ -24,13 +24,15 @@ from tools.get_concert_events_from_cache import (
     ConcertCacheToolInputSchema,
     ConcertCacheSearchToolOutputSchema,
 )
+from logging_config import setup_logger
 
 dynamodb = boto3.resource("dynamodb")
 table = dynamodb.Table("ChatbotMemory")
 
 FAQ_SIMILARITY_THRESHOLD = 0.4
 
-logger = logging.getLogger(__name__)
+logger = setup_logger(__name__)
+
 
 
 class ConcertCacheSearchResultsProvider(BaseDynamicContextProvider):
@@ -172,15 +174,19 @@ def get_response(user_input: str, session_uuid: UUID) -> dict[str, str]:
     # Process the user's input through the agent
     try:
         concert_info_agent_response = concert_info_agent.run(input_schema)
-        logger.info(f'Concert Cache Info Agent Response: {concert_info_agent_response}')
+        logger.info(f"Concert Cache Info Agent Response: {concert_info_agent_response}")
     except InstructorRetryException as e:
         logger.error("Concert Cache Info Agent Retry exception:", e)
 
     # Perform searches using the generated queries
     try:
-        concert_cache_search_input = ConcertCacheToolInputSchema(name=concert_info_agent_response.concert_name)
+        concert_cache_search_input = ConcertCacheToolInputSchema(
+            name=concert_info_agent_response.concert_name
+        )
     except KeyError as e:
-        logger.error(f'Error trying to access concert name from output of Concert Cache Info Agent: {e}')
+        logger.error(
+            f"Error trying to access concert name from output of Concert Cache Info Agent: {e}"
+        )
 
     if concert_cache_search_input:
         try:
@@ -191,7 +197,9 @@ def get_response(user_input: str, session_uuid: UUID) -> dict[str, str]:
             )
         except Exception as e:
             logger.warning(f"Concert cache search failed: {e}")
-            search_results_provider = ConcertCacheSearchResultsProvider("Search Failed", e)
+            search_results_provider = ConcertCacheSearchResultsProvider(
+                "Search Failed", e
+            )
 
     faq_data: list = load_faq_data("cache/faq_cache_with_embeddings.json")
 
@@ -205,17 +213,41 @@ def get_response(user_input: str, session_uuid: UUID) -> dict[str, str]:
         # Initialize history with an initial message from the assistant
         initial_message = CustomOutputSchema(
             chat_message="Hello! How can I assist you today?",
-            suggested_user_questions=[
+            suggested_user_prompts=[
                 "What can you do?",
                 "Tell me about how you were made",
             ],
         )
         history.add_message("assistant", initial_message)
 
+    
+    # Get today's date
+    today = date.today()
+
+    # Convert to string
+    todays_date_string = today.strftime("%Y-%m-%d")  # Format: '2025-08-20'
+
+
     background = [
         "This assistant is a knowledgeable AI designed to be helpful, friendly, and informative.",
         "It provides assistance to users visiting the website of Red Butte Garden & Arboretum, a botanical Garden in Salt Lake City, Utah.",
         "Red Butte Garden also functions as popular local concert venue and is a part of the University of Utah.",
+        f"""Red Butte Garden is open seven days a week unless otherwise noted. Garden hours change seasonally.
+
+*On dates that concerts are scheduled, the Garden will close at 5pm.
+
+    January-February 10am-5pm
+    March 9am-5pm
+    April 9am-7:30pm
+    May-August 9am-9pm*
+        Thursdays, May-Aug 7am-9pm*
+    September 9am-7:30pm*
+    October-December 9am-5pm
+
+The Garden is closed on Thanksgiving Day and December 24-January 1.
+
+Today is {todays_date_string}
+""",
     ]
 
     if faq_answer:
@@ -230,17 +262,17 @@ def get_response(user_input: str, session_uuid: UUID) -> dict[str, str]:
             "Analyze the user's input to understand the context and intent.",
             "Use any context provided by Concert Info Search Results to get the latest information about Red Butte Garden's concert events",
             "Formulate a relevant and informative response based on the assistant's knowledge.",
-            "Generate 3 suggested follow-up questions for the user to explore the topic further.",
+            "Generate 3 suggested follow-up prompts for the user to explore the topic further.",
         ],
         output_instructions=[
             "Provide clear, concise, and accurate information in response to user queries.",
             "Maintain a friendly and professional tone throughout the conversation.",
             "Focus answers to those that are relevant to visitors of Red Butte Garden & Arboretum. Politely decline to answer questions that are obviously not related to the botanical garden, it's event programming, or it's Outdoor Concert Series.",
-            "Conclude each response with 3 relevant suggested questions for the user.",
+            "Conclude each response with 3 relevant suggested follow-up prompts. Phrase the prompts as if they were being asked by the user.",
         ],
         context_providers={
             "Latest concert information search results": search_results_provider
-        }
+        },
     )
 
     # Agent setup with specified configuration and custom output schema
@@ -260,15 +292,15 @@ def get_response(user_input: str, session_uuid: UUID) -> dict[str, str]:
         logger.error("Retry exception:", e)
         return {
             "response": "Sorry, I'm having trouble processing your request. Please try again later.",
-            "suggested_questions": [],
+            "suggested_prompts": [],
         }
 
     # Display the agent's response
-    print("Agent:", response.chat_message)
+    logger.info(f"Agent: {response.chat_message}")
 
-    # Display the suggested questions
-    for i, question in enumerate(response.suggested_user_questions, 1):
-        print(f"{i}. {question}")
+    # Display the suggested prompts
+    for i, prompt in enumerate(response.suggested_user_prompts, 1):
+        logger.info(f"{i}. {prompt}")
 
     response_text: str = response.chat_message
 
@@ -276,5 +308,5 @@ def get_response(user_input: str, session_uuid: UUID) -> dict[str, str]:
 
     return {
         "response": response_text,
-        "suggested_questions": response.suggested_user_questions,
+        "suggested_prompts": response.suggested_user_prompts,
     }

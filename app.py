@@ -1,4 +1,3 @@
-import logging
 import time
 from datetime import datetime, timedelta
 from uuid import UUID
@@ -13,10 +12,12 @@ from auth import TokenService, authenticate, get_user_from_api_key
 from models import UserToken, User, RefreshToken
 from utils import get_db, hash_password, verify_password
 
-FORMAT = '%(asctime)s %(message)s'
-logging.basicConfig(format=FORMAT, level=logging.INFO, datefmt='%Y-%m-%d %H:%M:%S')
+from logging_config import setup_logger
 
-logger = logging.getLogger(__name__)
+logger = setup_logger(__name__)
+
+logger.info("Starting Flask app...")
+
 
 app = FastAPI()
 ts = TokenService()
@@ -120,7 +121,7 @@ async def chat(request: Request, user_id: int = Depends(get_user_from_api_key)) 
     if testing:
         # Simulate the time it takes to process the user's input
         time.sleep(2.5)
-        return JSONResponse(content={"response": "Testing", "suggested_questions": [
+        return JSONResponse(content={"response": "Testing", "suggested_prompts": [
                 "Let's explore more about this topic.",
                 "What else can you help me with?",
                 "Tell me what concerts are going on."
@@ -130,7 +131,7 @@ async def chat(request: Request, user_id: int = Depends(get_user_from_api_key)) 
     response : dict = get_response(user_input, session_uuid)
     try:
         data : dict = {"response": response["response"],
-                       "suggested_questions": response["suggested_questions"]
+                       "suggested_prompts": response["suggested_prompts"]
                        }
     except KeyError:
         logger.error("Response missing required keys:", response)

@@ -1,15 +1,16 @@
 import json
-import logging
 import pytz
 from datetime import datetime
-from typing import List, Optional
+from typing import Any, List, Optional
 
 from rapidfuzz import fuzz, process
 from pydantic import Field
 
 from atomic_agents import BaseIOSchema, BaseTool, BaseToolConfig
 
-logger = logging.getLogger(__name__)
+from logging_config import setup_logger
+
+logger = setup_logger(__name__)
 
 
 ################
@@ -32,6 +33,11 @@ class ConcertCacheSearchResultItemSchema(BaseIOSchema):
 
     name: str = Field(..., description="The name of the event")
     start_time: datetime = Field(..., description="The start time of the event")
+    doors_open_time: datetime = Field(..., description="The date and time when doors open for the event")
+    status: str = Field(..., description="The current status of the event; e.g. Sold out or in pre-sale")
+    performers: list[dict[str, Any]] = Field(..., description="List of performers and their related info associated with the event")
+    genre: str = Field(..., description="Genre/subcategory of the event")
+    purchaseURL: str = Field(..., description="Link to ticket vendor for event purchase")
 
 
 class ConcertCacheSearchToolOutputSchema(BaseIOSchema):
@@ -110,9 +116,15 @@ class ConcertCacheSearchTool(BaseTool[ConcertCacheToolInputSchema, ConcertCacheS
 
             if name in score_map:
                 concert['score'] = score_map[name]
-                # Convert concert startTime from UTC to MST
+                # Convert datetimes from UTC to MST
                 start_time = datetime.strptime(concert['startTime'], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=pytz.UTC)
+                doors_open_time = datetime.strptime(concert['doorsOpenTime'], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=pytz.UTC)
                 concert['startTime'] = start_time.astimezone(mountain_tz)
+                concert['doorsOpenTime'] = doors_open_time.astimezone(mountain_tz)
+
+                # Filter out some data from the performers section
+                keys_to_keep = ['name', 'role', 'website', 'socialLinks']
+                concert['performers'] = [{key: d[key] for key in keys_to_keep if key in d} for d in concert['performers']]
                 matched_concerts.append(concert)
 
         # Sort by score descending
@@ -123,7 +135,13 @@ class ConcertCacheSearchTool(BaseTool[ConcertCacheToolInputSchema, ConcertCacheS
         return ConcertCacheSearchToolOutputSchema(
             results=[
                 ConcertCacheSearchResultItemSchema(
-                    name=result["name"], start_time=result["startTime"],
+                    name=result["name"], 
+                    start_time=result["startTime"],
+                    doors_open_time=result["doorsOpenTime"],
+                    status=result["statusMsg"],
+                    performers=result['performers'],
+                    genre=result['subcategory'],
+                    purchaseURL=result['purchaseURL']
                 )
                 for result in filtered_results
             ],
