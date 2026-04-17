@@ -164,7 +164,7 @@ def get_response(user_input: str, session_uuid: UUID) -> dict[str, str]:
     concert_info_agent = AtomicAgent[BasicChatInputSchema, ConcertInfoOutputSchema](
         config=AgentConfig(
             client=client,
-            model="gpt-5-nano-2025-08-07",
+            model="gpt-5.4-nano-2026-03-17",
             system_prompt_generator=concert_info_system_prompt_generator,
             history=history,
             model_api_parameters={
@@ -285,7 +285,7 @@ Today is {todays_date_string}
     agent = AtomicAgent[BasicChatInputSchema, CustomOutputSchema](
         config=AgentConfig(
             client=client,
-            model="gpt-5-nano-2025-08-07",
+            model="gpt-5.4-nano-2026-03-17",
             system_prompt_generator=system_prompt_generator,
             history=history,
             model_api_parameters={

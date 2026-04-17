@@ -26,7 +26,7 @@ system_prompt_generator = SystemPromptGenerator(
 html_format_agent = AtomicAgent[BasicChatInputSchema, BasicChatOutputSchema](
     config=AgentConfig(
         client=client,
-        model="gpt-5-nano-2025-08-07",
+        model="gpt-5.4-nano-2026-03-17",
         system_prompt_generator=system_prompt_generator,
     )
 )
