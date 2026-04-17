@@ -15,6 +15,7 @@ TEST_DATABASE_URL = f"sqlite:///{TEST_DB_PATH}"
 TEST_ENV = {
     "SECRET_KEY": "test-secret-key",
     "OPENAI_API_KEY": "test-openai-key",
+    "CHATBOT_TEST_MODE": "true",
     "DATABASE_URL": TEST_DATABASE_URL,
     "AWS_EC2_METADATA_DISABLED": "true",
 }
@@ -100,9 +101,9 @@ def load_project_modules(
     TEST_DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     clear_project_modules()
     fake_dynamo = FakeDynamoResource()
+    os.environ.update(TEST_ENV)
 
     with ExitStack() as stack:
-        stack.enter_context(patch.dict(os.environ, TEST_ENV, clear=False))
         stack.enter_context(patch("boto3.resource", return_value=fake_dynamo))
         stack.enter_context(patch("openai.OpenAI", return_value=Mock(name="OpenAIClient")))
         stack.enter_context(

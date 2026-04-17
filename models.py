@@ -2,9 +2,12 @@ import os
 import uuid
 from datetime import datetime, timezone
 
+from env_defaults import load_default_env
 from sqlalchemy import Column, JSON, Integer, String, DateTime, ForeignKey, Text, create_engine
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import declarative_base, relationship, sessionmaker
+
+load_default_env()
 
 # Database setup
 DATABASE_URL = os.environ.get("DATABASE_URL", "sqlite:///./test.db")

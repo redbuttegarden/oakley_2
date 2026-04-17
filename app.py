@@ -4,10 +4,13 @@ import time
 from datetime import datetime, timedelta
 from uuid import UUID
 
+from env_defaults import load_default_env
 from fastapi import FastAPI, Request, HTTPException, Depends, Form
 from jwt import encode
 from sqlalchemy.orm import Session
 from starlette.responses import JSONResponse
+
+load_default_env()
 
 from chat_history import save_conversation
 from chatbot_agent import get_response

@@ -1,8 +1,11 @@
 import logging
 import os
 
+from env_defaults import load_default_env
 import numpy as np
 from openai import OpenAI, OpenAIError, RateLimitError
+
+load_default_env()
 
 client = OpenAI(api_key=os.environ["OPENAI_API_KEY"])
 logger = logging.getLogger(__name__)
@@ -27,4 +30,3 @@ def get_embedding(text : str, model : str="text-embedding-3-small"):
     except OpenAIError as e:
         logger.error("OpenAI API error:", e)
         return None
-

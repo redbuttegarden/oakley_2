@@ -85,6 +85,52 @@ Live mode:
 CHATBOT_TEST_MODE=false ./scripts/run_server.sh
 ```
 
+Generate an API key for the Django consumer or any external caller:
+
+```bash
+./scripts/generate_api_key.sh <username>
+```
+
+Start the Django consumer with the external env file loaded:
+
+```bash
+./scripts/run_django_consumer.sh
+```
+
+By default it:
+
+- loads `~/.config/oakley_2/.env`
+- applies migrations
+- starts Django on `127.0.0.1:8002`
+
+## Default Env File Location
+
+The helper scripts now look for the env file here by default:
+
+```bash
+~/.config/oakley_2/.env
+```
+
+They parse it as a dotenv file rather than sourcing it as shell, so values like `SECRET_KEY` can safely contain characters such as `$`.
+The main Python entrypoints also load that same file automatically, so commands like `python manage.py runserver` and direct cache rebuild scripts can use the external env file without a separate `eval` step.
+
+Example setup:
+
+```bash
+mkdir -p ~/.config/oakley_2
+cp .env.example ~/.config/oakley_2/.env
+chmod 600 ~/.config/oakley_2/.env
+```
+
+You can still override the location per command:
+
+```bash
+ENV_FILE=/some/other/path/.env ./scripts/run_server.sh
+ENV_FILE=/some/other/path/.env ./scripts/run_tests.sh
+ENV_FILE=/some/other/path/.env ./scripts/generate_api_key.sh <username>
+ENV_FILE=/some/other/path/.env ./scripts/run_django_consumer.sh
+```
+
 ## Notes
 
 - The current `/chat` endpoint is still in static testing mode inside `app.py`, so the API tests assert the current `"Testing"` response.

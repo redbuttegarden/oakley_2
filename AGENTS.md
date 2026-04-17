@@ -97,6 +97,9 @@ This architecture is functional in spirit, but currently too expensive and britt
 - Avoid adding more moving parts unless they reduce operational risk or materially improve answer quality.
 - Do not overwrite user changes in existing files. `app.py` already has an uncommitted local modification.
 - Favor simple, inspectable pipelines over agentic complexity.
+- Implement new functionality with security best practices in mind by default.
+- Do not introduce workflows that encourage secrets in command-line arguments, committed files, logs, or example values that look real.
+- Prefer environment-based secrets loading, least-privilege credentials, explicit auth checks, and safe defaults over convenience shortcuts.
 
 ## Recommended Product Direction
 

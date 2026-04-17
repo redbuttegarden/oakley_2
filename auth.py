@@ -4,10 +4,13 @@ from datetime import datetime, timedelta
 
 from typing import TypedDict, Optional, Dict, Any
 
+from env_defaults import load_default_env
 from fastapi import Depends, HTTPException, Header
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jwt import encode, decode, PyJWTError
 from sqlalchemy.orm import Session
+
+load_default_env()
 
 from models import UserToken, RefreshToken
 from utils import get_db

@@ -6,8 +6,11 @@ from atomic_agents import (
     BasicChatOutputSchema,
 )
 from atomic_agents.context import SystemPromptGenerator
+from env_defaults import load_default_env
 import instructor
 import openai
+
+load_default_env()
 
 client = instructor.from_openai(openai.OpenAI(api_key=os.getenv("OPENAI_API_KEY")))
 

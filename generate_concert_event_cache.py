@@ -1,7 +1,10 @@
 import os
 import json
 
+from env_defaults import load_default_env
 import requests
+
+load_default_env()
 
 
 DEFAULT_OUTPUT_PATH = "cache/concert_cache.json"

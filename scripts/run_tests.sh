@@ -3,13 +3,10 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-ENV_FILE="${ENV_FILE:-$ROOT_DIR/.env}"
+ENV_FILE="${ENV_FILE:-$HOME/.config/oakley_2/.env}"
 
 if [[ -f "$ENV_FILE" ]]; then
-  set -a
-  # shellcheck disable=SC1090
-  source "$ENV_FILE"
-  set +a
+  eval "$("$ROOT_DIR/.venv/bin/python" "$ROOT_DIR/scripts/load_env.py" "$ENV_FILE")"
 fi
 
 if [[ ! -x "$ROOT_DIR/.venv/bin/python" ]]; then

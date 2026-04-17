@@ -1,0 +1,95 @@
+<div id="chat-box">
+  <button type="button" class="chat-logo" aria-label="Open chat">Oakley</button>
+
+  <div id="chat-inner">
+    <div id="chat-title">
+      <h1>Red Butte Garden &amp; Arboretum - Oakley Chat Assistant</h1>
+    </div>
+
+    <div id="chat-output">
+      <div id="chat-output-inner"></div>
+      <div id="typing-indicator" class="typing-indicator">
+        <div class="message agent">
+          <span class="message-author">Oakley</span>:
+          <span class="dot"></span>
+          <span class="dot"></span>
+          <span class="dot"></span>
+        </div>
+      </div>
+    </div>
+
+    <div id="suggested-prompts"></div>
+
+    <form
+      id="chat-form"
+      hx-post="{% url 'send_chat' %}"
+      hx-headers='{"X-CSRFToken": "{{ csrf_token }}"}'
+      hx-target="#chat-output-inner"
+      hx-swap="beforeend"
+      hx-indicator="#typing-indicator"
+      hx-disabled-elt="this"
+      hx-on::before-request="handleBeforeRequest(event)"
+      hx-on::after-swap="scrollToBottom()"
+    >
+      <div id="form-controls">
+        <label for="message" class="visually-hidden">Message input</label>
+        <input
+          type="text"
+          id="message"
+          name="message"
+          placeholder="Type a message..."
+          autocomplete="off"
+        />
+        <button type="submit" class="send-button">Send</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<script>
+  function handleBeforeRequest(event) {
+    const triggeringElement = event.target;
+    const chatOutputInner = document.getElementById("chat-output-inner");
+    let chatInput = "";
+
+    if (triggeringElement.classList.contains("prompt-button")) {
+      chatInput = triggeringElement.innerText;
+    } else {
+      const chatInputElem = document.getElementById("message");
+      chatInput = chatInputElem.value.trim();
+      chatInputElem.value = "";
+    }
+
+    if (!chatInput) {
+      return;
+    }
+
+    const userInputDiv = document.createElement("div");
+    userInputDiv.classList.add("message", "user");
+    userInputDiv.innerHTML = `<span class="message-author">You</span>: ${chatInput}`;
+    chatOutputInner.appendChild(userInputDiv);
+    setTimeout(scrollToBottom, 50);
+  }
+
+  function scrollToBottom() {
+    const chatOutput = document.getElementById("chat-output");
+    chatOutput.scrollTop = chatOutput.scrollHeight;
+  }
+
+  document.body.addEventListener("htmx:afterSwap", function (event) {
+    if (event.target.id === "chat-output-inner") {
+      setTimeout(scrollToBottom, 50);
+    }
+  });
+
+  document.addEventListener("DOMContentLoaded", function () {
+    const chatBox = document.getElementById("chat-box");
+    const chatInner = document.getElementById("chat-inner");
+    const chatLogo = document.querySelector(".chat-logo");
+
+    chatLogo.addEventListener("click", function () {
+      chatBox.classList.toggle("open");
+      chatInner.classList.toggle("open");
+    });
+  });
+</script>

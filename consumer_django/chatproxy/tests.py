@@ -1,6 +1,6 @@
 from unittest.mock import Mock, patch
 
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, override_settings
 import httpx
 
 from .service_client import ChatbotServiceClient, ChatbotServiceError
@@ -38,7 +38,35 @@ class ChatbotServiceClientTests(SimpleTestCase):
             client.chat("Tell me about plants")
 
 
+@override_settings(SESSION_ENGINE="django.contrib.sessions.backends.signed_cookies")
 class ChatProxyViewTests(SimpleTestCase):
+    def test_chat_page_renders(self):
+        response = self.client.get("/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Red Butte Garden &amp; Arboretum")
+        self.assertContains(response, "Test Oakley here")
+
+    @patch("chatproxy.views.ChatbotServiceClient.chat")
+    def test_send_chat_returns_message_html(self, mock_chat):
+        mock_chat.return_value = {
+            "response": "<p>Concert gates open at 6 PM.</p>",
+            "suggested_prompts": ["What can I bring?"],
+        }
+
+        response = self.client.post("/chat/send/", data={"message": "When do gates open?"})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Oakley")
+        self.assertContains(response, "Concert gates open at 6 PM.")
+        self.assertContains(response, "What can I bring?")
+
+    def test_send_chat_requires_message(self):
+        response = self.client.post("/chat/send/", data={"message": "   "})
+
+        self.assertEqual(response.status_code, 400)
+        self.assertContains(response, "Please enter a message before sending.", status_code=400)
+
     @patch("chatproxy.views.ChatbotServiceClient.chat")
     def test_proxy_returns_chatbot_response(self, mock_chat):
         mock_chat.return_value = {
