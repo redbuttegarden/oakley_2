@@ -1,11 +1,17 @@
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[cod]
+.env
+.env.*
+!.env.example
 
 .venv
 .idea
 .vscode
 test.db
+db.sqlite3
+tests/.test_suite.sqlite3
+consumer_django/db.sqlite3
 cache/
 zappa_settings.json
 

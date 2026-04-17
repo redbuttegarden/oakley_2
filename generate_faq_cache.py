@@ -1,42 +1,76 @@
 import json
 import logging
-import os
 
 import requests
 from bs4 import BeautifulSoup
-from openai import OpenAI
-
 from embedding_utils import get_embedding
 
 logging.basicConfig(format='%(asctime)s - %(levelname)s - %(message)s', level=logging.INFO)
 
-client = OpenAI(api_key=os.environ["OPENAI_API_KEY"])
 logger = logging.getLogger(__name__)
+DEFAULT_FAQ_URL = "https://redbuttegarden.org/concerts/concert-faq/"
+DEFAULT_OUTPUT_PATH = "cache/faq_cache_with_embeddings.json"
 
-# Fetch FAQ content from the URL
-url = "https://redbuttegarden.org/concerts/concert-faq/"
-response = requests.get(url)
-soup = BeautifulSoup(response.content, 'html.parser')
 
-# Extract questions and answers
-faqs = []
-for faq in soup.select('.accordion-item'):
-    question = faq.select_one('.accordion-button').get_text(strip=True)
-    answer = faq.select_one('.accordion-body').get_text(strip=True)
-    faqs.append({"question": question, "answer": answer})
+def extract_faqs_from_html(html: bytes | str) -> list[dict[str, str]]:
+    soup = BeautifulSoup(html, 'html.parser')
+    faqs: list[dict[str, str]] = []
+    for faq in soup.select('.accordion-item'):
+        question = faq.select_one('.accordion-button')
+        answer = faq.select_one('.accordion-body')
+        if not question or not answer:
+            continue
+        faqs.append(
+            {
+                "question": question.get_text(strip=True),
+                "answer": answer.get_text(strip=True),
+            }
+        )
+    return faqs
 
-logger.info(f"FAQ data extracted successfully from {url}.")
-logger.info(f"Number of FAQs: {len(faqs)}")
-logger.info(f"Example FAQ: {faqs[0]}")
 
-# Generate embeddings and store data
-for faq in faqs:
-    faq['embedding'] = get_embedding(faq['question'] + " " + faq['answer'])
-    logger.info(f"Generated embedding for FAQ: {faq['question']}")
-    logger.info(f"Embedding: {faq['embedding']}")
+def build_faq_cache(
+    faqs: list[dict[str, str]],
+    embedding_fn=get_embedding,
+) -> list[dict[str, str | list[float] | None]]:
+    faq_cache: list[dict[str, str | list[float] | None]] = []
+    for faq in faqs:
+        faq_cache.append(
+            {
+                "question": faq["question"],
+                "answer": faq["answer"],
+                "embedding": embedding_fn(faq["question"] + " " + faq["answer"]),
+            }
+        )
+    return faq_cache
 
-# Save to JSON file
-with open('cache/faq_cache_with_embeddings.json', 'w') as f:
-    json.dump(faqs, f)
 
-print("FAQ cache with embeddings generated successfully.")
+def generate_faq_cache(
+    url: str = DEFAULT_FAQ_URL,
+    output_path: str = DEFAULT_OUTPUT_PATH,
+    request_get=requests.get,
+    embedding_fn=get_embedding,
+) -> list[dict[str, str | list[float] | None]]:
+    response = request_get(url)
+    response.raise_for_status()
+    faqs = extract_faqs_from_html(response.content)
+
+    logger.info(f"FAQ data extracted successfully from {url}.")
+    logger.info(f"Number of FAQs: {len(faqs)}")
+    if faqs:
+        logger.info(f"Example FAQ: {faqs[0]}")
+
+    faq_cache = build_faq_cache(faqs, embedding_fn=embedding_fn)
+    with open(output_path, 'w') as output_file:
+        json.dump(faq_cache, output_file)
+
+    return faq_cache
+
+
+def main() -> None:
+    generate_faq_cache()
+    print("FAQ cache with embeddings generated successfully.")
+
+
+if __name__ == "__main__":
+    main()

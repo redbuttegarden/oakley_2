@@ -1,4 +1,5 @@
 import asyncio
+import os
 import time
 from datetime import datetime, timedelta
 from uuid import UUID
@@ -23,6 +24,15 @@ logger.info("Starting Flask app...")
 
 app = FastAPI()
 ts = TokenService()
+
+
+def is_testing_mode_enabled() -> bool:
+    return os.environ.get("CHATBOT_TEST_MODE", "true").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
 
 
 @app.post("/refresh")
@@ -129,9 +139,8 @@ async def chat(
     if not user_input or not session_uuid:
         raise HTTPException(status_code=400, detail="Missing message or session UUID")
 
-    # For testing purposes, return a static response so we don't burn API credits
-    testing = False
-    if testing:
+    # For testing purposes, return a static response so we don't burn API credits.
+    if is_testing_mode_enabled():
         # Simulate the time it takes to process the user's input
         time.sleep(2.5)
         return JSONResponse(

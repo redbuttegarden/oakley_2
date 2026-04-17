@@ -1,27 +1,46 @@
 import os
-import requests
 import json
 
-# Replace with your actual Power Automate flow URL
-url = os.environ.get("POWER_AUTOMATE_CONCERT_DATA_FLOW_URL")
+import requests
 
-try:
-    # Send the POST request
-    response = requests.post(url)
 
-    # Check if the request was successful
-    if response.status_code == 200:
-        # Parse the JSON response
-        data = response.json()
+DEFAULT_OUTPUT_PATH = "cache/concert_cache.json"
 
-        # Save the JSON data to a file
-        with open("cache/concert_cache.json", "w") as json_file:
-            json.dump(data, json_file, indent=4)
 
-        print("JSON data saved to cache/concert_cache.json")
-    else:
-        print(f"Failed to trigger flow. Status code: {response.status_code}")
-        print(response.text)
+def fetch_concert_data(url: str, request_post=requests.post) -> list | dict:
+    response = request_post(url)
+    response.raise_for_status()
+    return response.json()
 
-except requests.exceptions.RequestException as e:
-    print(f"An error occurred: {e}")
+
+def write_concert_cache(data: list | dict, output_path: str = DEFAULT_OUTPUT_PATH) -> None:
+    with open(output_path, "w") as json_file:
+        json.dump(data, json_file, indent=4)
+
+
+def refresh_concert_cache(
+    url: str | None = None,
+    output_path: str = DEFAULT_OUTPUT_PATH,
+    request_post=requests.post,
+) -> list | dict:
+    flow_url = url or os.environ.get("POWER_AUTOMATE_CONCERT_DATA_FLOW_URL")
+    if not flow_url:
+        raise ValueError("POWER_AUTOMATE_CONCERT_DATA_FLOW_URL is not configured")
+
+    data = fetch_concert_data(flow_url, request_post=request_post)
+    write_concert_cache(data, output_path=output_path)
+    return data
+
+
+def main() -> None:
+    try:
+        refresh_concert_cache()
+        print(f"JSON data saved to {DEFAULT_OUTPUT_PATH}")
+    except ValueError as exc:
+        print(exc)
+    except requests.exceptions.RequestException as exc:
+        print(f"An error occurred: {exc}")
+
+
+if __name__ == "__main__":
+    main()
