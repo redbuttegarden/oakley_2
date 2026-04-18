@@ -1,6 +1,8 @@
-from datetime import date
+from datetime import datetime
+from html import escape
 import json
 import os
+import re
 from typing import Optional
 from uuid import UUID
 
@@ -23,6 +25,8 @@ from tools.get_concert_events_from_cache import (
     ConcertCacheSearchToolConfig,
     ConcertCacheToolInputSchema,
     ConcertCacheSearchToolOutputSchema,
+    get_concert_cache_refreshed_at,
+    get_upcoming_concerts,
 )
 from logging_config import setup_logger
 from html_format_agent import html_format_agent
@@ -45,6 +49,113 @@ class ConcertCacheSearchResultsProvider(BaseDynamicContextProvider):
 
     def get_info(self) -> str:
         return f"{self.title}: {self.search_results}"
+
+
+UPCOMING_CONCERT_PATTERNS = (
+    r"\bnext concert\b",
+    r"\bnext show\b",
+    r"\bupcoming concert\b",
+    r"\bupcoming concerts\b",
+    r"\bupcoming show\b",
+    r"\bcoming up\b",
+    r"\bconcerts? (?:are|is) coming up\b",
+)
+
+CONCERT_TIMING_PATTERNS = (
+    r"\bwhen is\b",
+    r"\bwhat time is\b",
+    r"\bwhen does\b",
+    r"\bwhat time does\b",
+    r"\bdoors open\b",
+    r"\bshow starts?\b",
+    r"\bstart time\b",
+    r"\bplaying\b",
+)
+
+
+def is_upcoming_concert_request(user_input: str) -> bool:
+    normalized_input = user_input.lower()
+    return any(re.search(pattern, normalized_input) for pattern in UPCOMING_CONCERT_PATTERNS)
+
+
+def is_concert_timing_request(user_input: str) -> bool:
+    normalized_input = user_input.lower()
+    return any(re.search(pattern, normalized_input) for pattern in CONCERT_TIMING_PATTERNS)
+
+
+def format_concert_date(value) -> str:
+    return value.strftime("%B %d, %Y").replace(" 0", " ")
+
+
+def format_concert_time(value) -> str:
+    return value.strftime("%I:%M %p").lstrip("0")
+
+
+def format_context_datetime(value: datetime) -> str:
+    return value.astimezone().strftime("%Y-%m-%d %I:%M %p %Z").replace(" 0", " ")
+
+
+def build_upcoming_concert_response(
+    search_results: ConcertCacheSearchToolOutputSchema,
+) -> dict[str, str | list[str]]:
+    if not search_results.results:
+        return {
+            "response": "<p>I couldn&apos;t find any upcoming concerts in the current cache.</p>",
+            "suggested_prompts": [
+                "What concerts are happening this summer?",
+                "How do I buy concert tickets?",
+                "Do members get concert presale access?",
+            ],
+        }
+
+    next_concert = search_results.results[0]
+    response_html = (
+        f"<p>The next listed concert at Red Butte Garden is "
+        f"<strong>{escape(next_concert.name)}</strong> on "
+        f"<strong>{format_concert_date(next_concert.start_time)}</strong>.</p>"
+        f"<p>Doors open at {format_concert_time(next_concert.doors_open_time)} and the show starts at "
+        f"{format_concert_time(next_concert.start_time)}.</p>"
+    )
+
+    return {
+        "response": response_html,
+        "suggested_prompts": [
+            "What other concerts are coming up after that?",
+            "Is that concert sold out?",
+            "How do I buy tickets for that show?",
+        ],
+    }
+
+
+def build_concert_timing_response(
+    search_results: ConcertCacheSearchToolOutputSchema,
+) -> dict[str, str | list[str]]:
+    if not search_results.results:
+        return {
+            "response": "<p>I couldn&apos;t find that concert in the current cache.</p>",
+            "suggested_prompts": [
+                "What concerts are coming up next?",
+                "Can you show me the concert lineup?",
+                "How do I buy concert tickets?",
+            ],
+        }
+
+    concert = search_results.results[0]
+    response_html = (
+        f"<p><strong>{escape(concert.name)}</strong> is scheduled for "
+        f"<strong>{format_concert_date(concert.start_time)}</strong>.</p>"
+        f"<p>Doors open at {format_concert_time(concert.doors_open_time)} and the show starts at "
+        f"{format_concert_time(concert.start_time)}.</p>"
+    )
+
+    return {
+        "response": response_html,
+        "suggested_prompts": [
+            "Is that concert sold out?",
+            "Who is performing at that show?",
+            "What other concerts are coming up?",
+        ],
+    }
 
 
 def find_most_relevant_faq(
@@ -140,70 +251,79 @@ def get_response(user_input: str, session_uuid: UUID) -> dict[str, str]:
     concert_cache_search_tool = ConcertCacheSearchTool(
         config=ConcertCacheSearchToolConfig(max_results=5)
     )
-
-    # OpenAI client setup using the Instructor library
     client = instructor.from_openai(openai.OpenAI(api_key=os.getenv("OPENAI_API_KEY")))
-
-    # Custom system prompt
-    concert_info_system_prompt_generator = SystemPromptGenerator(
-        background=[
-            "This assistant is a knowledgeable AI designed to extract the names and dates of concerts from given input.",
-            "It the input is provided by users visiting the website of Red Butte Garden & Arboretum, a botanical Garden in Salt Lake City, Utah.",
-            "Red Butte Garden is a concert venue.",
-        ],
-        steps=[
-            "Analyze the user's input to understand the context and intent.",
-            "Extract the names of any concerts that were mentioned by the user.",
-        ],
-        output_instructions=[
-            "Respond with only the name of the concert mentioned by the user",
-        ],
-    )
-
-    # Use the ConcertInfoAgent to extract the name of any concerts and dates in the user input
-    concert_info_agent = AtomicAgent[BasicChatInputSchema, ConcertInfoOutputSchema](
-        config=AgentConfig(
-            client=client,
-            model="gpt-5.4-nano-2026-03-17",
-            system_prompt_generator=concert_info_system_prompt_generator,
-            history=history,
-            model_api_parameters={
-                "store": True,
-            }
-        )
+    search_results_provider = ConcertCacheSearchResultsProvider(
+        "Concert Info Search Results",
+        ConcertCacheSearchToolOutputSchema(results=[]),
     )
 
     input_schema = BasicChatInputSchema(chat_message=user_input)
-
-    # Process the user's input through the agent
-    try:
-        concert_info_agent_response = concert_info_agent.run(input_schema)
-        logger.info(f"Concert Cache Info Agent Response: {concert_info_agent_response}")
-    except InstructorRetryException as e:
-        logger.error("Concert Cache Info Agent Retry exception:", e)
-
-    # Perform searches using the generated queries
-    try:
-        concert_cache_search_input = ConcertCacheToolInputSchema(
-            name=concert_info_agent_response.concert_name
-        )
-    except KeyError as e:
-        logger.error(
-            f"Error trying to access concert name from output of Concert Cache Info Agent: {e}"
-        )
-
-    if concert_cache_search_input:
+    if is_upcoming_concert_request(user_input):
         try:
-            search_results = concert_cache_search_tool.run(concert_cache_search_input)
-            logger.info(f"Concert cache search results: {search_results}")
-            search_results_provider = ConcertCacheSearchResultsProvider(
-                "Concert Info Search Results", search_results
-            )
+            search_results = get_upcoming_concerts(max_results=5)
+            logger.info(f"Upcoming concert cache search results: {search_results}")
+            return build_upcoming_concert_response(search_results)
         except Exception as e:
-            logger.warning(f"Concert cache search failed: {e}")
+            logger.warning(f"Upcoming concert cache search failed: {e}")
             search_results_provider = ConcertCacheSearchResultsProvider(
                 "Search Failed", e
             )
+    else:
+        # Custom system prompt
+        concert_info_system_prompt_generator = SystemPromptGenerator(
+            background=[
+                "This assistant is a knowledgeable AI designed to extract the names and dates of concerts from given input.",
+                "It the input is provided by users visiting the website of Red Butte Garden & Arboretum, a botanical Garden in Salt Lake City, Utah.",
+                "Red Butte Garden is a concert venue.",
+            ],
+            steps=[
+                "Analyze the user's input to understand the context and intent.",
+                "Extract the names of any concerts that were mentioned by the user.",
+            ],
+            output_instructions=[
+                "Respond with only the name of the concert mentioned by the user",
+            ],
+        )
+
+        concert_info_agent = AtomicAgent[BasicChatInputSchema, ConcertInfoOutputSchema](
+            config=AgentConfig(
+                client=client,
+                model="gpt-5.4-nano-2026-03-17",
+                system_prompt_generator=concert_info_system_prompt_generator,
+                history=history,
+                model_api_parameters={
+                    "store": True,
+                }
+            )
+        )
+
+        concert_cache_search_input: Optional[ConcertCacheToolInputSchema] = None
+
+        try:
+            concert_info_agent_response = concert_info_agent.run(input_schema)
+            logger.info(f"Concert Cache Info Agent Response: {concert_info_agent_response}")
+            concert_name = concert_info_agent_response.concert_name.strip()
+            if concert_name:
+                concert_cache_search_input = ConcertCacheToolInputSchema(name=concert_name)
+        except InstructorRetryException as e:
+            logger.error("Concert Cache Info Agent Retry exception:", e)
+        except Exception as e:
+            logger.error(f"Concert cache info agent failed: {e}")
+
+        if concert_cache_search_input:
+            try:
+                search_results = concert_cache_search_tool.run(concert_cache_search_input)
+                logger.info(f"Concert cache search results: {search_results}")
+                if is_concert_timing_request(user_input):
+                    return build_concert_timing_response(search_results)
+                search_results_provider = ConcertCacheSearchResultsProvider(
+                    "Concert Info Search Results", search_results
+                )
+            except Exception as e:
+                logger.warning(f"Concert cache search failed: {e}")
+                search_results_provider = ConcertCacheSearchResultsProvider(
+                    "Search Failed", e
+                )
 
     faq_data: list = load_faq_data("cache/faq_cache_with_embeddings.json")
 
@@ -225,12 +345,9 @@ def get_response(user_input: str, session_uuid: UUID) -> dict[str, str]:
         history.add_message("assistant", initial_message)
 
     
-    # Get today's date
-    today = date.today()
-
-    # Convert to string
-    todays_date_string = today.strftime("%Y-%m-%d")  # Format: '2025-08-20'
-
+    current_datetime = datetime.now().astimezone()
+    current_datetime_string = format_context_datetime(current_datetime)
+    concert_cache_refreshed_at = get_concert_cache_refreshed_at()
 
     background = [
         "You are a knowledgeable AI agent designed to be helpful, friendly, and informative.",
@@ -251,9 +368,18 @@ def get_response(user_input: str, session_uuid: UUID) -> dict[str, str]:
 
 The Garden is closed on Thanksgiving Day and December 24-January 1.
 
-Today is {todays_date_string}
+The current date and time is {current_datetime_string}
 """,
     ]
+
+    if concert_cache_refreshed_at:
+        background.append(
+            f"The local concert cache was last refreshed at {format_context_datetime(concert_cache_refreshed_at)}."
+        )
+    else:
+        background.append(
+            "The local concert cache refresh time is unavailable."
+        )
 
     if faq_answer:
         background.append(

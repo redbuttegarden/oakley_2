@@ -1,8 +1,10 @@
 import io
 import json
-from pathlib import Path
+from datetime import datetime
 import unittest
 from unittest.mock import patch
+
+import pytz
 
 from tests.helpers import load_project_modules
 
@@ -56,17 +58,8 @@ class ConcertCacheSearchToolTests(unittest.TestCase):
         search_input = concert_tool_module.ConcertCacheToolInputSchema(
             name="indigo"
         )
-        real_open = open
 
-        def fake_open(file, mode="r", *args, **kwargs):
-            if Path(file).as_posix() == "cache/concert_cache.json":
-                return io.StringIO(json.dumps(SAMPLE_CONCERTS))
-            return real_open(file, mode, *args, **kwargs)
-
-        with patch(
-            "builtins.open",
-            side_effect=fake_open,
-        ):
+        with patch.object(concert_tool_module, "load_concert_cache", return_value=SAMPLE_CONCERTS):
             result = tool.run(search_input)
 
         self.assertEqual(len(result.results), 1)
@@ -74,6 +67,65 @@ class ConcertCacheSearchToolTests(unittest.TestCase):
         self.assertEqual(result.results[0].status, "On Sale")
         self.assertEqual(result.results[0].performers[0]["name"], "Indigo Girls")
         self.assertNotIn("bio", result.results[0].performers[0])
+        self.assertFalse(result.results[0].is_sold_out)
+
+    def test_get_upcoming_concerts_returns_soonest_concert_first(self) -> None:
+        with patch.object(concert_tool_module, "load_concert_cache", return_value=SAMPLE_CONCERTS):
+            result = concert_tool_module.get_upcoming_concerts(
+                max_results=2,
+                now=datetime(2025, 8, 17, tzinfo=pytz.UTC),
+            )
+
+        self.assertEqual(len(result.results), 2)
+        self.assertEqual(result.results[0].name, "The National Parks")
+        self.assertEqual(result.results[1].name, "Indigo Girls")
+        self.assertTrue(result.results[0].is_sold_out)
+
+    def test_exact_lookup_matches_every_concert_in_live_cache(self) -> None:
+        tool = concert_tool_module.ConcertCacheSearchTool(
+            config=concert_tool_module.ConcertCacheSearchToolConfig(max_results=1)
+        )
+        live_concerts = concert_tool_module.load_concert_cache()
+
+        for concert in live_concerts:
+            with self.subTest(concert=concert["name"]):
+                search_input = concert_tool_module.ConcertCacheToolInputSchema(
+                    name=concert["name"]
+                )
+                result = tool.run(search_input)
+
+                self.assertGreaterEqual(len(result.results), 1)
+                self.assertEqual(result.results[0].name, concert["name"])
+
+    def test_load_concert_cache_payload_supports_new_cache_shape(self) -> None:
+        cache_payload = {
+            "refreshedAt": "2026-04-18T12:00:00Z",
+            "events": SAMPLE_CONCERTS,
+        }
+
+        with patch("builtins.open", return_value=io.StringIO(json.dumps(cache_payload))):
+            payload = concert_tool_module.load_concert_cache_payload()
+
+        self.assertEqual(payload["refreshedAt"], "2026-04-18T12:00:00Z")
+        self.assertEqual(len(payload["events"]), 2)
+
+    def test_load_concert_cache_payload_supports_legacy_list_shape(self) -> None:
+        with patch("builtins.open", return_value=io.StringIO(json.dumps(SAMPLE_CONCERTS))):
+            payload = concert_tool_module.load_concert_cache_payload()
+
+        self.assertIsNone(payload["refreshedAt"])
+        self.assertEqual(len(payload["events"]), 2)
+
+    def test_get_concert_cache_refreshed_at_parses_timestamp(self) -> None:
+        cache_payload = {
+            "refreshedAt": "2026-04-18T12:00:00Z",
+            "events": SAMPLE_CONCERTS,
+        }
+
+        with patch("builtins.open", return_value=io.StringIO(json.dumps(cache_payload))):
+            refreshed_at = concert_tool_module.get_concert_cache_refreshed_at()
+
+        self.assertEqual(refreshed_at.isoformat(), "2026-04-18T12:00:00+00:00")
 
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
 import json
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 
 from tests.helpers import load_project_modules
@@ -78,7 +79,9 @@ class CacheGenerationTests(unittest.TestCase):
         self.assertEqual(saved_payload[0]["question"], "Do members get presale access?")
 
     def test_refresh_concert_cache_writes_output_file(self) -> None:
-        concert_payload = [{"name": "Lake Street Dive"}]
+        concert_payload = [
+            {"name": "Lake Street Dive", "status": "soldOut", "statusMsg": "Sold Out"}
+        ]
 
         with tempfile.TemporaryDirectory() as temp_dir:
             output_path = Path(temp_dir) / "concert_cache.json"
@@ -89,8 +92,30 @@ class CacheGenerationTests(unittest.TestCase):
             )
             persisted_payload = json.loads(output_path.read_text())
 
-        self.assertEqual(saved_payload, concert_payload)
-        self.assertEqual(persisted_payload, concert_payload)
+        self.assertIn("refreshedAt", saved_payload)
+        self.assertEqual(saved_payload, persisted_payload)
+        self.assertEqual(saved_payload["events"][0]["name"], "Lake Street Dive")
+        self.assertTrue(saved_payload["events"][0]["isSoldOut"])
+
+    def test_build_concert_cache_payload_adds_refresh_time_and_sold_out_flag(self) -> None:
+        payload = concert_cache_script.build_concert_cache_payload(
+            [
+                {"name": "Show A", "status": "soldOut", "statusMsg": "Sold Out"},
+                {"name": "Show B", "status": "notOnSale", "statusMsg": "Ticket Info"},
+            ],
+            refreshed_at="2026-04-18T12:00:00Z",
+        )
+
+        self.assertEqual(payload["refreshedAt"], "2026-04-18T12:00:00Z")
+        self.assertTrue(payload["events"][0]["isSoldOut"])
+        self.assertFalse(payload["events"][1]["isSoldOut"])
+
+    def test_build_cache_timestamp_is_utc_isoformat(self) -> None:
+        timestamp = concert_cache_script.build_cache_timestamp(
+            datetime(2026, 4, 18, 12, 34, 56, tzinfo=timezone.utc)
+        )
+
+        self.assertEqual(timestamp, "2026-04-18T12:34:56Z")
 
 
 if __name__ == "__main__":

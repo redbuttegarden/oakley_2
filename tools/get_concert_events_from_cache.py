@@ -11,6 +11,7 @@ from atomic_agents import BaseIOSchema, BaseTool, BaseToolConfig
 from logging_config import setup_logger
 
 logger = setup_logger(__name__)
+CONCERT_CACHE_PATH = "cache/concert_cache.json"
 
 
 ################
@@ -38,6 +39,7 @@ class ConcertCacheSearchResultItemSchema(BaseIOSchema):
     performers: list[dict[str, Any]] = Field(..., description="List of performers and their related info associated with the event")
     genre: str = Field(..., description="Genre/subcategory of the event")
     purchaseURL: str = Field(..., description="Link to ticket vendor for event purchase")
+    is_sold_out: bool = Field(..., description="Whether the concert is currently sold out")
 
 
 class ConcertCacheSearchToolOutputSchema(BaseIOSchema):
@@ -88,11 +90,7 @@ class ConcertCacheSearchTool(BaseTool[ConcertCacheToolInputSchema, ConcertCacheS
         Raises:
             Exception: If the search fails.
         """
-
-
-        # Load the JSON file
-        with open('cache/concert_cache.json', 'r') as file:
-            concerts = json.load(file)
+        concerts = load_concert_cache()
 
         # Extract concert names
         concert_names = [concert['name'] for concert in concerts]
@@ -110,21 +108,12 @@ class ConcertCacheSearchTool(BaseTool[ConcertCacheToolInputSchema, ConcertCacheS
 
         # Filter concerts by name and optionally date
         matched_concerts = []
-        mountain_tz = pytz.timezone('US/Mountain')
         for concert in concerts:
             name = concert.get('name')
 
             if name in score_map:
                 concert['score'] = score_map[name]
-                # Convert datetimes from UTC to MST
-                start_time = datetime.strptime(concert['startTime'], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=pytz.UTC)
-                doors_open_time = datetime.strptime(concert['doorsOpenTime'], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=pytz.UTC)
-                concert['startTime'] = start_time.astimezone(mountain_tz)
-                concert['doorsOpenTime'] = doors_open_time.astimezone(mountain_tz)
-
-                # Filter out some data from the performers section
-                keys_to_keep = ['name', 'role', 'website', 'socialLinks']
-                concert['performers'] = [{key: d[key] for key in keys_to_keep if key in d} for d in concert['performers']]
+                concert = normalize_concert(concert)
                 matched_concerts.append(concert)
 
         # Sort by score descending
@@ -141,11 +130,100 @@ class ConcertCacheSearchTool(BaseTool[ConcertCacheToolInputSchema, ConcertCacheS
                     status=result["statusMsg"],
                     performers=result['performers'],
                     genre=result['subcategory'],
-                    purchaseURL=result['purchaseURL']
+                    purchaseURL=result['purchaseURL'],
+                    is_sold_out=result.get("isSoldOut", False),
                 )
                 for result in filtered_results
             ],
         )
+
+
+def load_concert_cache(cache_path: str = CONCERT_CACHE_PATH) -> list[dict[str, Any]]:
+    payload = load_concert_cache_payload(cache_path)
+    return payload["events"]
+
+
+def load_concert_cache_payload(cache_path: str = CONCERT_CACHE_PATH) -> dict[str, Any]:
+    with open(cache_path, "r") as file:
+        payload = json.load(file)
+
+    if isinstance(payload, list):
+        return {"refreshedAt": None, "events": payload}
+
+    return {
+        "refreshedAt": payload.get("refreshedAt"),
+        "events": payload.get("events", []),
+    }
+
+
+def get_concert_cache_refreshed_at(cache_path: str = CONCERT_CACHE_PATH) -> Optional[datetime]:
+    refreshed_at = load_concert_cache_payload(cache_path).get("refreshedAt")
+    if not refreshed_at:
+        return None
+
+    return datetime.fromisoformat(refreshed_at.replace("Z", "+00:00"))
+
+
+def normalize_concert(concert: dict[str, Any]) -> dict[str, Any]:
+    normalized_concert = dict(concert)
+    mountain_tz = pytz.timezone("America/Denver")
+
+    start_time = datetime.strptime(
+        normalized_concert["startTime"], "%Y-%m-%dT%H:%M:%SZ"
+    ).replace(tzinfo=pytz.UTC)
+    doors_open_time = datetime.strptime(
+        normalized_concert["doorsOpenTime"], "%Y-%m-%dT%H:%M:%SZ"
+    ).replace(tzinfo=pytz.UTC)
+
+    normalized_concert["startTime"] = start_time.astimezone(mountain_tz)
+    normalized_concert["doorsOpenTime"] = doors_open_time.astimezone(mountain_tz)
+
+    keys_to_keep = ["name", "role", "website", "socialLinks"]
+    normalized_concert["performers"] = [
+        {key: performer[key] for key in keys_to_keep if key in performer}
+        for performer in normalized_concert["performers"]
+    ]
+    normalized_concert["isSoldOut"] = normalized_concert.get("isSoldOut", False) or (
+        normalized_concert.get("status") == "soldOut"
+        or str(normalized_concert.get("statusMsg", "")).strip().lower() == "sold out"
+    )
+    return normalized_concert
+
+
+def get_upcoming_concerts(
+    max_results: int = 5,
+    now: Optional[datetime] = None,
+    cache_path: str = CONCERT_CACHE_PATH,
+) -> ConcertCacheSearchToolOutputSchema:
+    concerts = load_concert_cache(cache_path)
+    current_time = now or datetime.now(pytz.UTC)
+
+    upcoming_concerts = []
+    for concert in concerts:
+        normalized_concert = normalize_concert(concert)
+        if normalized_concert["startTime"].astimezone(pytz.UTC) >= current_time.astimezone(
+            pytz.UTC
+        ):
+            upcoming_concerts.append(normalized_concert)
+
+    sorted_results = sorted(upcoming_concerts, key=lambda concert: concert["startTime"])
+    filtered_results = sorted_results[:max_results]
+
+    return ConcertCacheSearchToolOutputSchema(
+        results=[
+            ConcertCacheSearchResultItemSchema(
+                name=result["name"],
+                start_time=result["startTime"],
+                doors_open_time=result["doorsOpenTime"],
+                status=result["statusMsg"],
+                performers=result["performers"],
+                genre=result["subcategory"],
+                purchaseURL=result["purchaseURL"],
+                is_sold_out=result.get("isSoldOut", False),
+            )
+            for result in filtered_results
+        ]
+    )
 
 
 #################
