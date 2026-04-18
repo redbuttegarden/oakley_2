@@ -1,14 +1,22 @@
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.DS_Store
 .env
 .env.*
 !.env.example
 
 .venv
+.venv.macos-backup/
 .idea
 .vscode
 test.db
+*.sqlite3
 db.sqlite3
 tests/.test_suite.sqlite3
 consumer_django/db.sqlite3
