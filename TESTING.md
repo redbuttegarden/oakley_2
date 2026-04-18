@@ -5,6 +5,7 @@
 This repository now includes a local test harness that covers the current service without requiring live OpenAI, AWS, or Power Automate access.
 
 The default suite uses Python's built-in `unittest` so it can run in minimal environments.
+Live endpoint checks are included automatically in the regular test run when the required live endpoint URL is configured.
 
 ## What Is Covered
 
@@ -37,9 +38,39 @@ Helper script:
 ./scripts/run_tests.sh core
 ```
 
+If `POWER_AUTOMATE_CONCERT_DATA_FLOW_URL` is set in your env file, the discovered test suite will also run the live concert refresh test as part of this regular run. If that endpoint starts returning `401 Unauthorized`, the core suite will fail.
+
+## Run The Live Concert Refresh Test
+
+This test calls the real `POWER_AUTOMATE_CONCERT_DATA_FLOW_URL` and will fail if the live endpoint returns an error such as `401 Unauthorized`.
+
+If that env var is configured, it is also part of the regular discovered core suite.
+
+Required env vars:
+
+- `POWER_AUTOMATE_CONCERT_DATA_FLOW_URL`
+
+Run it with:
+
+```bash
+./scripts/run_tests.sh live
+```
+
+Equivalent direct command:
+
+```bash
+./.venv/bin/python -m unittest tests.test_live_concert_refresh -v
+```
+
+To temporarily skip it even when the endpoint URL is configured:
+
+```bash
+SKIP_LIVE_CONCERT_REFRESH_TEST=1 ./scripts/run_tests.sh core
+```
+
 ## Django Consumer Boilerplate
 
-An optional Django consumer project lives in [consumer_django](/Users/u6000791/PycharmProjects/oakley_2/consumer_django:1).
+An optional Django consumer project lives in `consumer_django/`.
 
 It is intended to:
 
@@ -47,9 +78,7 @@ It is intended to:
 - Provide a starting point for full integration or end-to-end testing
 - Make the expected API contract concrete
 
-Its own dependency file is:
-
-- [consumer_django/requirements.txt](/Users/u6000791/PycharmProjects/oakley_2/consumer_django/requirements.txt:1)
+Its own dependency file is `consumer_django/requirements.txt`.
 
 Typical usage after installing those dependencies:
 

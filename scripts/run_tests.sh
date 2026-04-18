@@ -30,6 +30,14 @@ run_django_tests() {
   )
 }
 
+run_live_concert_refresh_test() {
+  echo "Running live concert refresh integration test..."
+  (
+    cd "$ROOT_DIR" &&
+      ./.venv/bin/python -m unittest tests.test_live_concert_refresh -v
+  )
+}
+
 case "$MODE" in
   core)
     run_core_tests
@@ -37,12 +45,15 @@ case "$MODE" in
   django)
     run_django_tests
     ;;
+  live)
+    run_live_concert_refresh_test
+    ;;
   all)
     run_core_tests
     run_django_tests
     ;;
   *)
-    echo "Usage: $0 [core|django|all]"
+    echo "Usage: $0 [core|django|live|all]"
     exit 1
     ;;
 esac

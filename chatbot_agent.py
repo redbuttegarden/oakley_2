@@ -28,6 +28,12 @@ from tools.get_concert_events_from_cache import (
     get_concert_cache_refreshed_at,
     get_upcoming_concerts,
 )
+from tools.refresh_concert_cache import (
+    RefreshConcertCacheTool,
+    RefreshConcertCacheToolConfig,
+    RefreshConcertCacheToolInputSchema,
+    RefreshConcertCacheToolOutputSchema,
+)
 from logging_config import setup_logger
 from html_format_agent import html_format_agent
 
@@ -51,6 +57,15 @@ class ConcertCacheSearchResultsProvider(BaseDynamicContextProvider):
         return f"{self.title}: {self.search_results}"
 
 
+class ConcertCacheRefreshStatusProvider(BaseDynamicContextProvider):
+    def __init__(self, title: str, refresh_status: RefreshConcertCacheToolOutputSchema):
+        super().__init__(title=title)
+        self.refresh_status = refresh_status
+
+    def get_info(self) -> str:
+        return f"{self.title}: {self.refresh_status}"
+
+
 UPCOMING_CONCERT_PATTERNS = (
     r"\bnext concert\b",
     r"\bnext show\b",
@@ -72,6 +87,19 @@ CONCERT_TIMING_PATTERNS = (
     r"\bplaying\b",
 )
 
+CONCERT_CACHE_RELEVANT_PATTERNS = (
+    *UPCOMING_CONCERT_PATTERNS,
+    *CONCERT_TIMING_PATTERNS,
+    r"\bconcert\b",
+    r"\bconcerts\b",
+    r"\bshow\b",
+    r"\bticket\b",
+    r"\btickets\b",
+    r"\bsold out\b",
+    r"\bpresale\b",
+    r"\blineup\b",
+)
+
 
 def is_upcoming_concert_request(user_input: str) -> bool:
     normalized_input = user_input.lower()
@@ -81,6 +109,11 @@ def is_upcoming_concert_request(user_input: str) -> bool:
 def is_concert_timing_request(user_input: str) -> bool:
     normalized_input = user_input.lower()
     return any(re.search(pattern, normalized_input) for pattern in CONCERT_TIMING_PATTERNS)
+
+
+def is_concert_cache_relevant_request(user_input: str) -> bool:
+    normalized_input = user_input.lower()
+    return any(re.search(pattern, normalized_input) for pattern in CONCERT_CACHE_RELEVANT_PATTERNS)
 
 
 def format_concert_date(value) -> str:
@@ -93,6 +126,20 @@ def format_concert_time(value) -> str:
 
 def format_context_datetime(value: datetime) -> str:
     return value.astimezone().strftime("%Y-%m-%d %I:%M %p %Z").replace(" 0", " ")
+
+
+def maybe_refresh_concert_cache(
+    user_input: str,
+    refresh_tool: Optional[RefreshConcertCacheTool] = None,
+) -> Optional[RefreshConcertCacheToolOutputSchema]:
+    if not is_concert_cache_relevant_request(user_input):
+        return None
+
+    tool = refresh_tool or RefreshConcertCacheTool(
+        config=RefreshConcertCacheToolConfig()
+    )
+    refresh_input = RefreshConcertCacheToolInputSchema(reason=user_input)
+    return tool.run(refresh_input)
 
 
 def build_upcoming_concert_response(
@@ -251,11 +298,25 @@ def get_response(user_input: str, session_uuid: UUID) -> dict[str, str]:
     concert_cache_search_tool = ConcertCacheSearchTool(
         config=ConcertCacheSearchToolConfig(max_results=5)
     )
+    refresh_concert_cache_tool = RefreshConcertCacheTool(
+        config=RefreshConcertCacheToolConfig()
+    )
     client = instructor.from_openai(openai.OpenAI(api_key=os.getenv("OPENAI_API_KEY")))
     search_results_provider = ConcertCacheSearchResultsProvider(
         "Concert Info Search Results",
         ConcertCacheSearchToolOutputSchema(results=[]),
     )
+    refresh_status_provider: Optional[ConcertCacheRefreshStatusProvider] = None
+
+    refresh_status = maybe_refresh_concert_cache(
+        user_input,
+        refresh_tool=refresh_concert_cache_tool,
+    )
+    if refresh_status:
+        refresh_status_provider = ConcertCacheRefreshStatusProvider(
+            "Concert Cache Refresh Status",
+            refresh_status,
+        )
 
     input_schema = BasicChatInputSchema(chat_message=user_input)
     if is_upcoming_concert_request(user_input):
@@ -403,7 +464,12 @@ The current date and time is {current_datetime_string}
             "Conclude each response with 3 relevant suggested follow-up prompts. Phrase the prompts as if they were being asked by the user.",
         ],
         context_providers={
-            "Latest concert information search results": search_results_provider
+            "Latest concert information search results": search_results_provider,
+            **(
+                {"Concert cache refresh status": refresh_status_provider}
+                if refresh_status_provider
+                else {}
+            ),
         },
     )
 

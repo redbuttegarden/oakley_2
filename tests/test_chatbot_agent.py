@@ -19,6 +19,38 @@ concert_tool_module = modules["tools.get_concert_events_from_cache"]
 
 
 class ChatbotAgentMatchingTests(unittest.TestCase):
+    def test_is_concert_cache_relevant_request_detects_ticket_question(self) -> None:
+        self.assertTrue(
+            chatbot_agent.is_concert_cache_relevant_request("Are any concerts sold out?")
+        )
+
+    def test_maybe_refresh_concert_cache_skips_non_concert_request(self) -> None:
+        self.assertIsNone(
+            chatbot_agent.maybe_refresh_concert_cache("How should I prune my roses?")
+        )
+
+    def test_maybe_refresh_concert_cache_invokes_tool_for_concert_request(self) -> None:
+        fake_result = SimpleNamespace(refreshed=True)
+
+        class FakeTool:
+            def __init__(self) -> None:
+                self.calls = []
+
+            def run(self, params):
+                self.calls.append(params)
+                return fake_result
+
+        tool = FakeTool()
+
+        result = chatbot_agent.maybe_refresh_concert_cache(
+            "What concerts are coming up?",
+            refresh_tool=tool,
+        )
+
+        self.assertIs(result, fake_result)
+        self.assertEqual(len(tool.calls), 1)
+        self.assertEqual(tool.calls[0].reason, "What concerts are coming up?")
+
     def test_format_context_datetime_includes_timezone(self) -> None:
         denver = pytz.timezone("America/Denver")
         formatted = chatbot_agent.format_context_datetime(
