@@ -19,7 +19,13 @@ from instructor.exceptions import InstructorRetryException
 
 from chatbot_schemas import CustomOutputSchema, ConcertInfoOutputSchema
 from embedding_utils import get_embedding, cosine_similarity
-from red_butte_site_search import find_best_site_match
+from red_butte_site_search import (
+    extract_wave_label,
+    fetch_concert_wave_data,
+    find_best_site_match,
+    find_concert_wave_match,
+    find_wave_section,
+)
 
 from tools.get_concert_events_from_cache import (
     ConcertCacheSearchTool,
@@ -28,6 +34,8 @@ from tools.get_concert_events_from_cache import (
     ConcertCacheSearchToolOutputSchema,
     get_concert_cache_refreshed_at,
     get_upcoming_concerts,
+    load_concert_cache,
+    normalize_concert,
 )
 from tools.refresh_concert_cache import (
     RefreshConcertCacheTool,
@@ -153,6 +161,33 @@ CONCERT_SALES_SITE_LOOKUP_PATTERNS = (
     r"\bwhen .*member .*pre-?sale\b",
 )
 
+CONCERT_WAVE_PATTERNS = (
+    r"\bwave one\b",
+    r"\bwave two\b",
+    r"\bwave 1\b",
+    r"\bwave 2\b",
+    r"\bwhich wave\b",
+    r"\bwhat wave\b",
+    r"\bpart of wave\b",
+    r"\bconcerts? .*belong to .*wave\b",
+    r"\bconcerts? .*in .*wave\b",
+    r"\bwave .*concerts?\b",
+)
+
+CONCERT_WAVE_LIST_PATTERNS = (
+    r"\bwhich concerts?\b",
+    r"\bwhat concerts?\b",
+    r"\blist\b",
+    r"\bwho is in\b",
+    r"\bpart of\b",
+    r"\bconcerts? .*belong to\b",
+    r"\bconcerts? .*are in\b",
+    r"\bwave one concerts?\b",
+    r"\bwave two concerts?\b",
+    r"\bwave 1 concerts?\b",
+    r"\bwave 2 concerts?\b",
+)
+
 CONCERT_FAQ_POLICY_PATTERNS = (
     r"\bparking\b",
     r"\bpark\b",
@@ -226,12 +261,29 @@ def is_concert_sales_site_lookup_request(user_input: str) -> bool:
 
 def is_concert_faq_policy_request(user_input: str) -> bool:
     normalized_input = user_input.lower()
-    if is_concert_sales_site_lookup_request(user_input):
+    if is_concert_sales_site_lookup_request(user_input) or is_concert_wave_request(
+        user_input
+    ):
         return False
 
     return any(
         re.search(pattern, normalized_input)
         for pattern in CONCERT_FAQ_POLICY_PATTERNS
+    )
+
+
+def is_concert_wave_request(user_input: str) -> bool:
+    normalized_input = user_input.lower()
+    return any(re.search(pattern, normalized_input) for pattern in CONCERT_WAVE_PATTERNS)
+
+
+def is_concert_wave_list_request(user_input: str) -> bool:
+    normalized_input = user_input.lower()
+    if not is_concert_wave_request(user_input):
+        return False
+
+    return any(
+        re.search(pattern, normalized_input) for pattern in CONCERT_WAVE_LIST_PATTERNS
     )
 
 
@@ -461,10 +513,12 @@ def build_concert_faq_response(
     )
 
 
-def build_official_site_lookup_status_message() -> str:
+def build_official_site_lookup_status_message(
+    detail: str = "the latest ticket-sale details",
+) -> str:
     return (
-        "<p>I&apos;m checking the official Red Butte Garden website for the latest "
-        "ticket-sale details. This may take a little longer.</p>"
+        f"<p>I&apos;m checking the official Red Butte Garden website for {escape(detail)}. "
+        "This may take a little longer.</p>"
     )
 
 
@@ -472,7 +526,9 @@ def build_concert_sales_site_lookup_response(
     user_input: str,
     site_match: Optional[dict[str, Any]],
 ) -> dict[str, Any]:
-    status_html = build_official_site_lookup_status_message()
+    status_html = build_official_site_lookup_status_message(
+        "the latest ticket-sale details"
+    )
 
     if not site_match:
         response_html = (
@@ -531,6 +587,255 @@ def build_concert_sales_site_lookup_response(
             "When do public ticket sales begin?",
             "Where can I buy concert tickets?",
             "What concerts are coming up?",
+        ],
+        messages=[
+            {"kind": "status", "response": status_html},
+            {"kind": "final", "response": response_html},
+        ],
+    )
+
+
+def infer_cache_wave_time_labels() -> dict[str, str]:
+    grouped_concerts: dict[str, dict[str, Any]] = {}
+
+    for concert in load_concert_cache():
+        normalized_concert = normalize_concert(concert)
+        sale_time = normalized_concert.get("preSaleStartTime") or normalized_concert.get(
+            "onSaleTime"
+        )
+        if sale_time is None:
+            continue
+
+        key = sale_time.isoformat()
+        grouped_concerts.setdefault(
+            key,
+            {
+                "time": sale_time,
+                "count": 0,
+            },
+        )
+        grouped_concerts[key]["count"] += 1
+
+    if len(grouped_concerts) < 2:
+        return {}
+
+    candidate_groups = sorted(
+        grouped_concerts.values(),
+        key=lambda item: (-item["count"], item["time"]),
+    )[:2]
+    ordered_groups = sorted(candidate_groups, key=lambda item: item["time"])
+
+    return {
+        ordered_groups[0]["time"].isoformat(): "Wave One",
+        ordered_groups[1]["time"].isoformat(): "Wave Two",
+    }
+
+
+def infer_specific_concert_wave_from_cache(
+    user_input: str,
+    concert_cache_search_tool: ConcertCacheSearchTool,
+) -> Optional[dict[str, Any]]:
+    if is_concert_wave_list_request(user_input):
+        return None
+
+    search_results = concert_cache_search_tool.run(
+        ConcertCacheToolInputSchema(name=user_input),
+        max_results=1,
+    )
+    if not search_results.results:
+        return None
+
+    concert = search_results.results[0]
+    sale_time = concert.pre_sale_start_time or concert.on_sale_time
+    if sale_time is None:
+        return None
+
+    wave_labels = infer_cache_wave_time_labels()
+    wave_label = wave_labels.get(sale_time.isoformat())
+    if not wave_label:
+        return None
+
+    return {
+        "concert": concert,
+        "wave": wave_label,
+        "sale_time": sale_time,
+    }
+
+
+def build_specific_concert_wave_cache_response(
+    cached_match: dict[str, Any],
+    site_lookup_attempted: bool = False,
+) -> dict[str, Any]:
+    concert = cached_match["concert"]
+    wave_label = cached_match["wave"]
+    sale_time = cached_match["sale_time"]
+    prefix = (
+        "<p>I couldn&apos;t confirm that on the live concerts page just now, "
+        "but the current concert cache indicates:</p>"
+        if site_lookup_attempted
+        else ""
+    )
+    response_html = (
+        f"{prefix}<p><strong>{escape(concert.name)}</strong> lines up with "
+        f"<strong>{wave_label}</strong>.</p>"
+        f"<p>Its sale timing in the cache starts "
+        f"<strong>{format_concert_datetime(sale_time)}</strong>, which matches that wave.</p>"
+    )
+    messages = None
+    if site_lookup_attempted:
+        status_html = build_official_site_lookup_status_message(
+            "concert wave information"
+        )
+        messages = [
+            {"kind": "status", "response": status_html},
+            {"kind": "final", "response": response_html},
+        ]
+    return build_response_payload(
+        response_html=response_html,
+        suggested_prompts=[
+            "What other concerts are in that wave?",
+            "When do tickets go on sale for that wave?",
+            "How do I buy tickets for that concert?",
+        ],
+        messages=messages,
+    )
+
+
+def build_concert_wave_site_lookup_response(
+    user_input: str,
+    wave_data: Optional[dict[str, Any]],
+) -> dict[str, Any]:
+    status_html = build_official_site_lookup_status_message(
+        "concert wave information"
+    )
+
+    if not wave_data:
+        response_html = (
+            "<p>I couldn&apos;t confirm the concert wave information from the official Red Butte Garden website just now.</p>"
+            "<p>Please check the <a href=\"https://redbuttegarden.org/concerts/\" "
+            "target=\"_blank\" rel=\"noopener noreferrer\">concerts page</a> for the latest wave listings.</p>"
+        )
+        return build_response_payload(
+            response_html=response_html,
+            suggested_prompts=[
+                "Which concerts are in Wave One?",
+                "Which concerts are in Wave Two?",
+                "When do Wave Two tickets go on sale?",
+            ],
+            messages=[
+                {"kind": "status", "response": status_html},
+                {"kind": "final", "response": response_html},
+            ],
+        )
+
+    source_url = escape(wave_data["url"], quote=True)
+    source_label = escape(wave_data.get("title") or "official Red Butte Garden page")
+    requested_wave = extract_wave_label(user_input)
+
+    if requested_wave and is_concert_wave_list_request(user_input):
+        section = find_wave_section(wave_data, requested_wave)
+        if section and section.get("concerts"):
+            items = "".join(
+                f"<li>{escape(concert['name'])}</li>"
+                for concert in section["concerts"]
+            )
+            response_parts = [
+                (
+                    f"<p>I checked the <a href=\"{source_url}\" target=\"_blank\" "
+                    f"rel=\"noopener noreferrer\">{source_label}</a>.</p>"
+                ),
+                (
+                    f"<p><strong>{requested_wave}</strong> concerts currently listed there are:</p>"
+                ),
+                f"<ul>{items}</ul>",
+            ]
+            if section.get("summary"):
+                response_parts.append(f"<p>{escape(section['summary'])}</p>")
+            if section.get("sales_info"):
+                response_parts.append(f"<p>{escape(section['sales_info'])}</p>")
+
+            response_html = "".join(response_parts)
+            return build_response_payload(
+                response_html=response_html,
+                suggested_prompts=[
+                    f"What concerts are in {'Wave Two' if requested_wave == 'Wave One' else 'Wave One'}?",
+                    "What wave is Grace Potter in?",
+                    "When do tickets go on sale for that wave?",
+                ],
+                messages=[
+                    {"kind": "status", "response": status_html},
+                    {"kind": "final", "response": response_html},
+                ],
+            )
+
+    matched_concert = find_concert_wave_match(user_input, wave_data)
+    if matched_concert:
+        section = find_wave_section(wave_data, matched_concert["wave"])
+        response_parts = [
+            (
+                f"<p>I checked the <a href=\"{source_url}\" target=\"_blank\" "
+                f"rel=\"noopener noreferrer\">{source_label}</a>.</p>"
+            ),
+            (
+                f"<p><strong>{escape(matched_concert['name'])}</strong> is listed in "
+                f"<strong>{matched_concert['wave']}</strong>.</p>"
+            ),
+        ]
+        if section and section.get("sales_info"):
+            response_parts.append(f"<p>{escape(section['sales_info'])}</p>")
+
+        response_html = "".join(response_parts)
+        return build_response_payload(
+            response_html=response_html,
+            suggested_prompts=[
+                f"What other concerts are in {matched_concert['wave']}?",
+                "When do tickets go on sale for that wave?",
+                "How do I buy tickets for that concert?",
+            ],
+            messages=[
+                {"kind": "status", "response": status_html},
+                {"kind": "final", "response": response_html},
+            ],
+        )
+
+    if requested_wave:
+        section = find_wave_section(wave_data, requested_wave)
+        if section and (section.get("summary") or section.get("sales_info")):
+            response_parts = [
+                (
+                    f"<p>I checked the <a href=\"{source_url}\" target=\"_blank\" "
+                    f"rel=\"noopener noreferrer\">{source_label}</a>.</p>"
+                )
+            ]
+            if section.get("summary"):
+                response_parts.append(f"<p>{escape(section['summary'])}</p>")
+            if section.get("sales_info"):
+                response_parts.append(f"<p>{escape(section['sales_info'])}</p>")
+
+            response_html = "".join(response_parts)
+            return build_response_payload(
+                response_html=response_html,
+                suggested_prompts=[
+                    f"What concerts are in {requested_wave}?",
+                    "What wave is Grace Potter in?",
+                    "When do tickets go on sale for that wave?",
+                ],
+                messages=[
+                    {"kind": "status", "response": status_html},
+                    {"kind": "final", "response": response_html},
+                ],
+            )
+
+    response_html = (
+        f"<p>I checked the <a href=\"{source_url}\" target=\"_blank\" "
+        f"rel=\"noopener noreferrer\">{source_label}</a>, but I couldn&apos;t confidently match that question to one of the concert wave listings.</p>"
+    )
+    return build_response_payload(
+        response_html=response_html,
+        suggested_prompts=[
+            "Which concerts are in Wave One?",
+            "Which concerts are in Wave Two?",
+            "What wave is Grace Potter in?",
         ],
         messages=[
             {"kind": "status", "response": status_html},
@@ -713,7 +1018,6 @@ def get_response(user_input: str, session_uuid: UUID) -> dict[str, Any]:
     refresh_concert_cache_tool = RefreshConcertCacheTool(
         config=RefreshConcertCacheToolConfig()
     )
-    client = instructor.from_openai(openai.OpenAI(api_key=os.getenv("OPENAI_API_KEY")))
     search_results_provider = ConcertCacheSearchResultsProvider(
         "Concert Info Search Results",
         ConcertCacheSearchToolOutputSchema(results=[]),
@@ -740,6 +1044,36 @@ def get_response(user_input: str, session_uuid: UUID) -> dict[str, Any]:
             site_match = None
         return build_concert_sales_site_lookup_response(user_input, site_match)
 
+    if is_concert_wave_request(user_input):
+        logger.info("Tool route: official_red_butte_wave_lookup")
+        wave_data = fetch_concert_wave_data()
+        if wave_data:
+            wave_response = build_concert_wave_site_lookup_response(
+                user_input, wave_data
+            )
+            final_message = next(
+                (
+                    message["response"]
+                    for message in wave_response.get("messages", [])
+                    if message.get("kind") == "final"
+                ),
+                "",
+            )
+            if "couldn&apos;t confidently match" not in final_message:
+                return wave_response
+
+        logger.info("Tool route: cache_wave_fallback")
+        cached_wave_match = infer_specific_concert_wave_from_cache(
+            user_input,
+            concert_cache_search_tool=concert_cache_search_tool,
+        )
+        if cached_wave_match:
+            return build_specific_concert_wave_cache_response(
+                cached_wave_match,
+                site_lookup_attempted=True,
+            )
+        return build_concert_wave_site_lookup_response(user_input, wave_data)
+
     faq_data: list = load_faq_data("cache/faq_cache_with_embeddings.json")
     routed_faq = find_routed_concert_faq(user_input, faq_data)
     if routed_faq:
@@ -748,6 +1082,8 @@ def get_response(user_input: str, session_uuid: UUID) -> dict[str, Any]:
             routed_faq["question"],
         )
         return build_concert_faq_response(routed_faq)
+
+    client = instructor.from_openai(openai.OpenAI(api_key=os.getenv("OPENAI_API_KEY")))
 
     if is_upcoming_concert_request(user_input):
         logger.info("Tool route: upcoming_concert_cache_lookup")

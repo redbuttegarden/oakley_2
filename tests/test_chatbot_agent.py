@@ -176,6 +176,27 @@ class ChatbotAgentMatchingTests(unittest.TestCase):
             )
         )
 
+    def test_is_concert_wave_request_detects_wave_question(self) -> None:
+        self.assertTrue(
+            chatbot_agent.is_concert_wave_request(
+                "What wave is Grace Potter in?"
+            )
+        )
+
+    def test_is_concert_wave_list_request_detects_list_question(self) -> None:
+        self.assertTrue(
+            chatbot_agent.is_concert_wave_list_request(
+                "Which concerts are in Wave Two?"
+            )
+        )
+
+    def test_is_concert_wave_list_request_detects_numeric_wave_question(self) -> None:
+        self.assertTrue(
+            chatbot_agent.is_concert_wave_list_request(
+                "Which concerts are part of wave 1?"
+            )
+        )
+
     def test_build_concert_sales_site_lookup_response_uses_official_site_match(self) -> None:
         site_match = {
             "url": "https://redbuttegarden.org/concerts/",
@@ -201,6 +222,88 @@ class ChatbotAgentMatchingTests(unittest.TestCase):
         self.assertIn("member pre-sale begins Tuesday, April 21", response["response"])
         self.assertEqual(response["messages"][0]["kind"], "status")
         self.assertEqual(response["messages"][1]["kind"], "final")
+
+    def test_build_concert_wave_site_lookup_response_for_specific_concert(self) -> None:
+        wave_data = {
+            "url": "https://redbuttegarden.org/concerts/",
+            "title": "Concerts | Red Butte Garden",
+            "wave_sections": [
+                {
+                    "wave": "Wave One",
+                    "summary": "Wave One Concerts May 31-July 29",
+                    "sales_info": "Member Presale April 20 | Public On Sale April 24",
+                    "concerts": [
+                        {
+                            "name": "Grace Potter",
+                            "aliases": ["Grace Potter"],
+                            "wave": "Wave One",
+                        }
+                    ],
+                }
+            ],
+            "concerts": [
+                {
+                    "name": "Grace Potter",
+                    "aliases": ["Grace Potter"],
+                    "wave": "Wave One",
+                }
+            ],
+        }
+
+        response = chatbot_agent.build_concert_wave_site_lookup_response(
+            "What wave is Grace Potter in?",
+            wave_data,
+        )
+
+        self.assertIn("Grace Potter", response["response"])
+        self.assertIn("Wave One", response["response"])
+        self.assertEqual(response["messages"][0]["kind"], "status")
+
+    def test_build_concert_wave_site_lookup_response_for_wave_list(self) -> None:
+        wave_data = {
+            "url": "https://redbuttegarden.org/concerts/",
+            "title": "Concerts | Red Butte Garden",
+            "wave_sections": [
+                {
+                    "wave": "Wave Two",
+                    "summary": "Wave Two Concerts July 30-September 22",
+                    "sales_info": "Member Presale April 27 | Public On Sale May 1",
+                    "concerts": [
+                        {
+                            "name": "Wynonna Judd & Melissa Etheridge",
+                            "aliases": ["Wynonna Judd & Melissa Etheridge"],
+                            "wave": "Wave Two",
+                        },
+                        {
+                            "name": "Interpol",
+                            "aliases": ["Interpol"],
+                            "wave": "Wave Two",
+                        },
+                    ],
+                }
+            ],
+            "concerts": [
+                {
+                    "name": "Wynonna Judd & Melissa Etheridge",
+                    "aliases": ["Wynonna Judd & Melissa Etheridge"],
+                    "wave": "Wave Two",
+                },
+                {
+                    "name": "Interpol",
+                    "aliases": ["Interpol"],
+                    "wave": "Wave Two",
+                },
+            ],
+        }
+
+        response = chatbot_agent.build_concert_wave_site_lookup_response(
+            "Which concerts are in Wave Two?",
+            wave_data,
+        )
+
+        self.assertIn("Wynonna Judd", response["response"])
+        self.assertIn("Interpol", response["response"])
+        self.assertIn("<ul>", response["response"])
 
     def test_find_routed_concert_faq_matches_stable_policy_question(self) -> None:
         faq_data = [
@@ -293,6 +396,93 @@ class ChatbotAgentMatchingTests(unittest.TestCase):
         self.assertIn("Use the upper lot and arrive early.", response["response"])
         self.assertEqual(response["messages"][0]["kind"], "final")
 
+    def test_get_response_uses_official_site_wave_lookup_for_wave_question(self) -> None:
+        with patch.object(
+            chatbot_agent,
+            "fetch_concert_wave_data",
+            return_value={
+                "url": "https://redbuttegarden.org/concerts/",
+                "title": "Concerts | Red Butte Garden",
+                "wave_sections": [
+                    {
+                        "wave": "Wave One",
+                        "summary": "Wave One Concerts May 31-July 29",
+                        "sales_info": "Member Presale April 20 | Public On Sale April 24",
+                        "concerts": [
+                            {
+                                "name": "Grace Potter",
+                                "aliases": ["Grace Potter"],
+                                "wave": "Wave One",
+                            }
+                        ],
+                    }
+                ],
+                "concerts": [
+                    {
+                        "name": "Grace Potter",
+                        "aliases": ["Grace Potter"],
+                        "wave": "Wave One",
+                    }
+                ],
+            },
+        ):
+            response = chatbot_agent.get_response(
+                "What wave is Grace Potter in?",
+                datetime.now().strftime("00000000-0000-0000-0000-%012d" % 3),
+            )
+
+        self.assertIn("Wave One", response["response"])
+        self.assertEqual(response["messages"][0]["kind"], "status")
+
+    def test_get_response_uses_official_site_wave_lookup_for_numeric_wave_list_question(self) -> None:
+        with patch.object(
+            chatbot_agent,
+            "fetch_concert_wave_data",
+            return_value={
+                "url": "https://redbuttegarden.org/concerts/",
+                "title": "Concerts | Red Butte Garden",
+                "wave_sections": [
+                    {
+                        "wave": "Wave One",
+                        "summary": "Wave One Concerts May 31-July 29",
+                        "sales_info": "Member Presale April 20 | Public On Sale April 24",
+                        "concerts": [
+                            {
+                                "name": "Grace Potter",
+                                "aliases": ["Grace Potter"],
+                                "wave": "Wave One",
+                            },
+                            {
+                                "name": "Trey Anastasio",
+                                "aliases": ["Trey Anastasio"],
+                                "wave": "Wave One",
+                            },
+                        ],
+                    }
+                ],
+                "concerts": [
+                    {
+                        "name": "Grace Potter",
+                        "aliases": ["Grace Potter"],
+                        "wave": "Wave One",
+                    },
+                    {
+                        "name": "Trey Anastasio",
+                        "aliases": ["Trey Anastasio"],
+                        "wave": "Wave One",
+                    },
+                ],
+            },
+        ):
+            response = chatbot_agent.get_response(
+                "Which concerts are part of wave 1?",
+                datetime.now().strftime("00000000-0000-0000-0000-%012d" % 4),
+            )
+
+        self.assertIn("Grace Potter", response["response"])
+        self.assertIn("Trey Anastasio", response["response"])
+        self.assertEqual(response["messages"][0]["kind"], "status")
+
     def test_find_most_relevant_faq_returns_best_match(self) -> None:
         faq_data = [
             {"question": "Concert parking", "answer": "Use the upper lot.", "embedding": [1.0, 0.0]},
@@ -319,6 +509,56 @@ class ChatbotAgentMatchingTests(unittest.TestCase):
 
 
 class RedButteSiteSearchTests(unittest.TestCase):
+    SAMPLE_WAVE_HTML = """
+    <html>
+      <head><title>Concerts | Red Butte Garden</title></head>
+      <body>
+        <main>
+          <div class="dark-blue-bg text-center white wave-info">
+            <p>Wave One Concerts May 31-July 29</p>
+            <p>Member Presale April 20 | Public On Sale April 24</p>
+          </div>
+          <div class="d-flex flex-wrap">
+            <div>
+              <div class="concertwrapper">
+                <a title="Buy link for Grace Potter"></a>
+                <div class="con-band-wrap">
+                  <h3>Grace Potter</h3>
+                </div>
+              </div>
+            </div>
+            <script type="application/ld+json">{"name": "Grace Potter"}</script>
+            <div>
+              <div class="concertwrapper">
+                <a title="Buy link for Trey Anastasio"></a>
+                <div class="con-band-wrap">
+                  <h3>An Acoustic Evening with</h3>
+                  <h3>Trey Anastasio</h3>
+                </div>
+              </div>
+            </div>
+            <script type="application/ld+json">{"name": "Trey Anastasio"}</script>
+          </div>
+          <div class="dark-blue-bg text-center white wave-info">
+            <p>Wave Two Concerts July 30-September 22</p>
+            <p>Member Presale April 27 | Public On Sale May 1</p>
+          </div>
+          <div class="d-flex flex-wrap">
+            <div>
+              <div class="concertwrapper">
+                <a title="Buy link for Interpol"></a>
+                <div class="con-band-wrap">
+                  <h3>Interpol</h3>
+                </div>
+              </div>
+            </div>
+            <script type="application/ld+json">{"name": "Interpol"}</script>
+          </div>
+        </main>
+      </body>
+    </html>
+    """
+
     def test_find_best_site_match_returns_concert_page_for_presale_query(self) -> None:
         page_html = """
         <html>
@@ -398,6 +638,29 @@ class RedButteSiteSearchTests(unittest.TestCase):
 
         self.assertEqual(result["url"], "https://redbuttegarden.org/concerts/")
         self.assertIn("Tuesday, April 21", result["top_matches"][0]["text"])
+
+    def test_extract_concert_wave_data_parses_wave_sections_and_concerts(self) -> None:
+        wave_data = red_butte_site_search.extract_concert_wave_data(
+            self.SAMPLE_WAVE_HTML
+        )
+
+        self.assertEqual(len(wave_data["wave_sections"]), 2)
+        self.assertEqual(wave_data["wave_sections"][0]["wave"], "Wave One")
+        self.assertEqual(wave_data["wave_sections"][1]["wave"], "Wave Two")
+        self.assertEqual(wave_data["wave_sections"][0]["concerts"][0]["name"], "Grace Potter")
+
+    def test_find_concert_wave_match_returns_specific_concert(self) -> None:
+        wave_data = red_butte_site_search.extract_concert_wave_data(
+            self.SAMPLE_WAVE_HTML
+        )
+
+        match = red_butte_site_search.find_concert_wave_match(
+            "What wave is Trey Anastasio in?",
+            wave_data,
+        )
+
+        self.assertEqual(match["wave"], "Wave One")
+        self.assertIn("Trey Anastasio", match["name"])
 
 
 if __name__ == "__main__":
