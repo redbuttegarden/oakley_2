@@ -37,6 +37,18 @@ from tools.get_concert_events_from_cache import (
     load_concert_cache,
     normalize_concert,
 )
+from tools.get_red_butte_garden_events import (
+    GardenEventSearchTool,
+    GardenEventSearchToolConfig,
+    GardenEventSearchToolInputSchema,
+    GardenEventSearchToolOutputSchema,
+)
+from tools.get_red_butte_plants import (
+    PlantKnowledgeSearchTool,
+    PlantKnowledgeSearchToolConfig,
+    PlantKnowledgeSearchToolInputSchema,
+    PlantKnowledgeSearchToolOutputSchema,
+)
 from tools.refresh_concert_cache import (
     RefreshConcertCacheTool,
     RefreshConcertCacheToolConfig,
@@ -106,6 +118,21 @@ class ConcertCacheRefreshStatusProvider(BaseDynamicContextProvider):
         return f"{self.title}: {self.refresh_status}"
 
 
+class StructuredSearchResultsProvider(BaseDynamicContextProvider):
+    def __init__(self, title: str, payload: Any):
+        super().__init__(title=title)
+        self.payload = payload
+
+    def get_info(self) -> str:
+        if isinstance(self.payload, Exception):
+            return f"{self.title}: {self.payload}"
+
+        if hasattr(self.payload, "model_dump_json"):
+            return f"{self.title}: {self.payload.model_dump_json()}"
+
+        return f"{self.title}: {self.payload}"
+
+
 UPCOMING_CONCERT_PATTERNS = (
     r"\bnext concert\b",
     r"\bnext show\b",
@@ -114,6 +141,17 @@ UPCOMING_CONCERT_PATTERNS = (
     r"\bupcoming show\b",
     r"\bcoming up\b",
     r"\bconcerts? (?:are|is) coming up\b",
+)
+
+UPCOMING_CONCERT_CONTINUATION_PATTERNS = (
+    r"\bafter that\b",
+    r"\bafter this\b",
+    r"\bwhat other concerts\b",
+    r"\bwhat else is coming up\b",
+    r"\bwhat else is on the schedule\b",
+    r"\bwhat concerts are coming up after\b",
+    r"\bwhat shows are coming up after\b",
+    r"\bother concerts\b",
 )
 
 CONCERT_TIMING_PATTERNS = (
@@ -228,10 +266,55 @@ CONCERT_FAQ_POLICY_PATTERNS = (
     r"\bdisruptive\b",
 )
 
+GARDEN_EVENT_PATTERNS = (
+    r"\bevents?\b",
+    r"\bclass(?:es)?\b",
+    r"\bworkshop(?:s)?\b",
+    r"\blecture(?:s)?\b",
+    r"\bfestival(?:s)?\b",
+    r"\bcamp(?:s)?\b",
+    r"\bmember night\b",
+    r"\bplant sale\b",
+    r"\bexhibit(?:ion)?\b",
+)
+
+PLANT_REQUEST_PATTERNS = (
+    r"\bplant(?:s)?\b",
+    r"\bspecies\b",
+    r"\bbloom(?:ing)?\b",
+    r"\bflower(?:s|ing)?\b",
+    r"\btree(?:s)?\b",
+    r"\bshrub(?:s)?\b",
+    r"\bgenus\b",
+    r"\bfamily\b",
+    r"\bcollection(?:s)?\b",
+    r"\bplant id\b",
+    r"\bnative plant(?:s)?\b",
+    r"\bdeer resistant\b",
+    r"\brabbit resistant\b",
+    r"\bbee friendly\b",
+    r"\bpollinator\b",
+    r"\bwaterwise\b",
+    r"\bwater-wise\b",
+    r"\bexposure\b",
+)
+
 
 def is_upcoming_concert_request(user_input: str) -> bool:
     normalized_input = user_input.lower()
+    if "non-concert" in normalized_input or "non concert" in normalized_input:
+        return False
+    if "event" in normalized_input and "concert" not in normalized_input and "show" not in normalized_input:
+        return False
     return any(re.search(pattern, normalized_input) for pattern in UPCOMING_CONCERT_PATTERNS)
+
+
+def is_upcoming_concert_continuation_request(user_input: str) -> bool:
+    normalized_input = user_input.lower()
+    return any(
+        re.search(pattern, normalized_input)
+        for pattern in UPCOMING_CONCERT_CONTINUATION_PATTERNS
+    )
 
 
 def is_concert_timing_request(user_input: str) -> bool:
@@ -241,6 +324,10 @@ def is_concert_timing_request(user_input: str) -> bool:
 
 def is_concert_cache_relevant_request(user_input: str) -> bool:
     normalized_input = user_input.lower()
+    if "non-concert" in normalized_input or "non concert" in normalized_input:
+        return False
+    if "event" in normalized_input and "concert" not in normalized_input and "show" not in normalized_input:
+        return False
     return any(re.search(pattern, normalized_input) for pattern in CONCERT_CACHE_RELEVANT_PATTERNS)
 
 
@@ -287,6 +374,46 @@ def is_concert_wave_list_request(user_input: str) -> bool:
     )
 
 
+def is_garden_event_request(user_input: str) -> bool:
+    normalized_input = user_input.lower()
+    if "non-concert" in normalized_input or "non concert" in normalized_input:
+        return any(re.search(pattern, normalized_input) for pattern in GARDEN_EVENT_PATTERNS)
+
+    if "concert" in normalized_input or "show" in normalized_input:
+        return False
+
+    return any(re.search(pattern, normalized_input) for pattern in GARDEN_EVENT_PATTERNS)
+
+
+def is_plant_request(user_input: str) -> bool:
+    normalized_input = user_input.lower()
+    if any(re.search(pattern, normalized_input) for pattern in PLANT_REQUEST_PATTERNS):
+        return True
+
+    if re.search(r"\b[a-z]{1,4}-\d+\b", normalized_input):
+        return True
+
+    match = re.search(r"\b([A-Z][a-z]{2,}) ([a-z][a-z-]{2,})\b", user_input)
+    if not match:
+        return False
+
+    return match.group(1).lower() not in {
+        "can",
+        "do",
+        "how",
+        "tell",
+        "what",
+        "when",
+        "where",
+        "which",
+    }
+
+
+def is_bloom_request(user_input: str) -> bool:
+    normalized_input = user_input.lower()
+    return bool(re.search(r"\bbloom(?:ing)?\b", normalized_input))
+
+
 def format_concert_date(value) -> str:
     return value.strftime("%B %d, %Y").replace(" 0", " ")
 
@@ -300,7 +427,8 @@ def format_concert_datetime(value: datetime) -> str:
 
 
 def format_context_datetime(value: datetime) -> str:
-    return value.astimezone().strftime("%Y-%m-%d %I:%M %p %Z").replace(" 0", " ")
+    formatted_value = value if value.tzinfo is not None else value.astimezone()
+    return formatted_value.strftime("%Y-%m-%d %I:%M %p %Z").replace(" 0", " ")
 
 
 def normalize_match_text(text: str) -> str:
@@ -861,6 +989,7 @@ def maybe_refresh_concert_cache(
 
 def build_upcoming_concert_response(
     search_results: ConcertCacheSearchToolOutputSchema,
+    start_index: int = 0,
 ) -> dict[str, str | list[str]]:
     if not search_results.results:
         return {
@@ -872,9 +1001,28 @@ def build_upcoming_concert_response(
             ],
         }
 
-    next_concert = search_results.results[0]
+    if start_index < 0:
+        start_index = 0
+
+    if start_index >= len(search_results.results):
+        return {
+            "response": "<p>I couldn&apos;t find any later upcoming concerts in the current cache after that one.</p>",
+            "suggested_prompts": [
+                "Can you show me the full concert lineup?",
+                "How do I buy tickets for that show?",
+                "Are there any member presale dates coming up?",
+            ],
+        }
+
+    next_concert = search_results.results[start_index]
+    is_follow_up = start_index > 0
+    intro_text = (
+        "After that, the next listed concert at Red Butte Garden is "
+        if is_follow_up
+        else "The next listed concert at Red Butte Garden is "
+    )
     response_html = (
-        f"<p>The next listed concert at Red Butte Garden is "
+        f"<p>{intro_text}"
         f"<strong>{escape(next_concert.name)}</strong> on "
         f"<strong>{format_concert_date(next_concert.start_time)}</strong>.</p>"
         f"<p>Doors open at {format_concert_time(next_concert.doors_open_time)} and the show starts at "
@@ -920,6 +1068,58 @@ def build_concert_timing_response(
             "What other concerts are coming up?",
         ],
     }
+
+
+def get_latest_assistant_message_text(history: ChatHistory) -> Optional[str]:
+    for message in reversed(history.get_history()):
+        if message.get("role") != "assistant":
+            continue
+
+        for content_item in message.get("content", []):
+            try:
+                parsed_item = json.loads(content_item)
+            except (TypeError, json.JSONDecodeError):
+                continue
+
+            chat_message = parsed_item.get("chat_message")
+            if chat_message:
+                return chat_message
+
+    return None
+
+
+def get_last_upcoming_concert_name_from_history(history: ChatHistory) -> Optional[str]:
+    assistant_message = get_latest_assistant_message_text(history)
+    if not assistant_message:
+        return None
+
+    match = re.search(
+        r"(?:After that, )?the next listed concert at Red Butte Garden is (.+?) on ",
+        assistant_message,
+        flags=re.IGNORECASE,
+    )
+    if not match:
+        return None
+
+    return match.group(1).strip()
+
+
+def store_deterministic_turn(
+    session_uuid: UUID,
+    history: ChatHistory,
+    user_input: str,
+    response_text: str,
+    suggested_prompts: list[str],
+) -> None:
+    history.add_message("user", BasicChatInputSchema(chat_message=user_input))
+    history.add_message(
+        "assistant",
+        CustomOutputSchema(
+            chat_message=response_text,
+            suggested_user_prompts=suggested_prompts,
+        ),
+    )
+    save_user_history(session_uuid, history)
 
 
 def find_most_relevant_faq(
@@ -1015,6 +1215,12 @@ def get_response(user_input: str, session_uuid: UUID) -> dict[str, Any]:
     concert_cache_search_tool = ConcertCacheSearchTool(
         config=ConcertCacheSearchToolConfig(max_results=5)
     )
+    garden_event_search_tool = GardenEventSearchTool(
+        config=GardenEventSearchToolConfig(max_results=5)
+    )
+    plant_knowledge_search_tool = PlantKnowledgeSearchTool(
+        config=PlantKnowledgeSearchToolConfig(max_results=5)
+    )
     refresh_concert_cache_tool = RefreshConcertCacheTool(
         config=RefreshConcertCacheToolConfig()
     )
@@ -1023,6 +1229,8 @@ def get_response(user_input: str, session_uuid: UUID) -> dict[str, Any]:
         ConcertCacheSearchToolOutputSchema(results=[]),
     )
     refresh_status_provider: Optional[ConcertCacheRefreshStatusProvider] = None
+    garden_event_results_provider: Optional[StructuredSearchResultsProvider] = None
+    plant_knowledge_results_provider: Optional[StructuredSearchResultsProvider] = None
 
     refresh_status = maybe_refresh_concert_cache(
         user_input,
@@ -1083,6 +1291,43 @@ def get_response(user_input: str, session_uuid: UUID) -> dict[str, Any]:
         )
         return build_concert_faq_response(routed_faq)
 
+    if is_garden_event_request(user_input):
+        logger.info("Tool route: garden_event_search")
+        try:
+            garden_event_results = garden_event_search_tool.run(
+                GardenEventSearchToolInputSchema(query=user_input)
+            )
+            garden_event_results_provider = StructuredSearchResultsProvider(
+                "Garden Event Search Results",
+                garden_event_results,
+            )
+        except Exception as e:
+            logger.warning(f"Garden event search failed: {e}")
+            garden_event_results_provider = StructuredSearchResultsProvider(
+                "Garden Event Search Results",
+                e,
+            )
+
+    if is_plant_request(user_input):
+        logger.info("Tool route: plants_search")
+        try:
+            plant_search_results = plant_knowledge_search_tool.run(
+                PlantKnowledgeSearchToolInputSchema(
+                    query=user_input if not is_bloom_request(user_input) else "",
+                    in_bloom=is_bloom_request(user_input),
+                )
+            )
+            plant_knowledge_results_provider = StructuredSearchResultsProvider(
+                "Plants App Search Results",
+                plant_search_results,
+            )
+        except Exception as e:
+            logger.warning(f"Plants search failed: {e}")
+            plant_knowledge_results_provider = StructuredSearchResultsProvider(
+                "Plants App Search Results",
+                e,
+            )
+
     client = instructor.from_openai(openai.OpenAI(api_key=os.getenv("OPENAI_API_KEY")))
 
     if is_upcoming_concert_request(user_input):
@@ -1090,17 +1335,44 @@ def get_response(user_input: str, session_uuid: UUID) -> dict[str, Any]:
         try:
             search_results = get_upcoming_concerts(max_results=5)
             logger.info(f"Upcoming concert cache search results: {search_results}")
-            upcoming_response = build_upcoming_concert_response(search_results)
-            return build_response_payload(
+            start_index = 0
+            if is_upcoming_concert_continuation_request(user_input):
+                last_concert_name = get_last_upcoming_concert_name_from_history(history)
+                if last_concert_name:
+                    for index, concert in enumerate(search_results.results):
+                        if concert.name.strip() == last_concert_name:
+                            start_index = index + 1
+                            break
+                    logger.info(
+                        "Upcoming concert continuation matched prior concert '%s' at index %s",
+                        last_concert_name,
+                        start_index - 1,
+                    )
+
+            upcoming_response = build_upcoming_concert_response(
+                search_results,
+                start_index=start_index,
+            )
+            response_payload = build_response_payload(
                 response_html=upcoming_response["response"],
                 suggested_prompts=upcoming_response["suggested_prompts"],
             )
+            store_deterministic_turn(
+                session_uuid=session_uuid,
+                history=history,
+                user_input=user_input,
+                response_text=re.sub(r"<[^>]+>", "", upcoming_response["response"]).replace(
+                    "&apos;", "'"
+                ),
+                suggested_prompts=upcoming_response["suggested_prompts"],
+            )
+            return response_payload
         except Exception as e:
             logger.warning(f"Upcoming concert cache search failed: {e}")
             search_results_provider = ConcertCacheSearchResultsProvider(
                 "Search Failed", e
             )
-    else:
+    elif is_concert_cache_relevant_request(user_input):
         # Custom system prompt
         concert_info_system_prompt_generator = SystemPromptGenerator(
             background=[
@@ -1174,8 +1446,8 @@ def get_response(user_input: str, session_uuid: UUID) -> dict[str, Any]:
         initial_message = CustomOutputSchema(
             chat_message="Hello! How can I assist you today?",
             suggested_user_prompts=[
-                "What can you do?",
-                "Tell me about how you were made",
+                "What events are coming up at the Garden?",
+                "What is blooming right now?",
             ],
         )
         history.add_message("assistant", initial_message)
@@ -1187,9 +1459,9 @@ def get_response(user_input: str, session_uuid: UUID) -> dict[str, Any]:
 
     background = [
         "You are a knowledgeable AI agent designed to be helpful, friendly, and informative.",
-        "You provides assistance to users visiting the website of Red Butte Garden & Arboretum, a botanical Garden in Salt Lake City, Utah.",
-        "Red Butte Garden functions as popular local concert venue and is a part of the University of Utah.",
-        "You do not have any capabilities other than providing information about Red Butte Garden and it's events",
+        "You provide assistance to users visiting the website of Red Butte Garden & Arboretum, a botanical garden in Salt Lake City, Utah.",
+        "Red Butte Garden functions as a popular local concert venue and is a part of the University of Utah.",
+        "Your role is to provide information about Red Butte Garden, including concerts, other Garden events, plant collections, bloom activity, and visitor-facing details found on the website.",
         f"""Red Butte Garden is open seven days a week unless otherwise noted. Garden hours change seasonally.
 
 *On dates that concerts are scheduled, the Garden will close at 5pm.
@@ -1222,19 +1494,34 @@ The current date and time is {current_datetime_string}
         background=background,
         steps=[
             "Analyze the user's input to understand the context and intent.",
-            "Use any context provided by Concert Info Search Results to get the latest information about Red Butte Garden's concert events",
+            "Use any provided search-result context before relying on general knowledge.",
+            "Concert Info Search Results contains the latest concert cache information.",
+            "Garden Event Search Results contains non-concert event data from the Django site.",
+            "Plants App Search Results contains structured data from the plants app, including taxonomy, species, collections, bloom events, garden areas, and images.",
             "Formulate a relevant and informative response based on the assistant's knowledge.",
             "Generate 3 suggested follow-up prompts for the user to explore the topic further.",
         ],
         output_instructions=[
             "Provide clear, concise, and accurate information in response to user queries.",
+            "Prefer tool-backed facts when they are available in the provided context.",
+            "If the provided context is empty or unavailable, say so instead of inventing details.",
             "Do not offer to perform additional tasks",
             "Maintain a friendly and professional tone throughout the conversation.",
-            "Focus answers to those that are relevant to visitors of Red Butte Garden & Arboretum. Politely decline to answer questions that are obviously not related to the botanical garden, it's event programming, or it's Outdoor Concert Series.",
+            "Focus answers on topics relevant to visitors of Red Butte Garden & Arboretum, its concerts, its non-concert events, and its plant collection. Politely decline requests that are clearly unrelated.",
             "Conclude each response with 3 relevant suggested follow-up prompts. Phrase the prompts as if they were being asked by the user.",
         ],
         context_providers={
             "Latest concert information search results": search_results_provider,
+            **(
+                {"Garden event search results": garden_event_results_provider}
+                if garden_event_results_provider
+                else {}
+            ),
+            **(
+                {"Plants app search results": plant_knowledge_results_provider}
+                if plant_knowledge_results_provider
+                else {}
+            ),
             **(
                 {"Concert cache refresh status": refresh_status_provider}
                 if refresh_status_provider

@@ -3,6 +3,7 @@ from unittest.mock import patch
 from datetime import datetime
 from html import escape
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytz
 
@@ -24,6 +25,11 @@ class ChatbotAgentMatchingTests(unittest.TestCase):
     def test_is_concert_cache_relevant_request_detects_ticket_question(self) -> None:
         self.assertTrue(
             chatbot_agent.is_concert_cache_relevant_request("Are any concerts sold out?")
+        )
+
+    def test_is_concert_cache_relevant_request_ignores_generic_event_question(self) -> None:
+        self.assertFalse(
+            chatbot_agent.is_concert_cache_relevant_request("What events are coming up this weekend?")
         )
 
     def test_maybe_refresh_concert_cache_skips_non_concert_request(self) -> None:
@@ -114,6 +120,32 @@ class ChatbotAgentMatchingTests(unittest.TestCase):
         self.assertIn("Big Head Todd and The Monsters", response["response"])
         self.assertNotIn("Trey Anastasio", response["response"])
 
+    def test_build_upcoming_concert_response_can_start_after_first_result(self) -> None:
+        denver = pytz.timezone("America/Denver")
+        search_results = SimpleNamespace(
+            results=[
+                SimpleNamespace(
+                    name="Big Head Todd and The Monsters with Theoretical Blonde",
+                    start_time=denver.localize(datetime(2026, 5, 31, 19, 0)),
+                    doors_open_time=denver.localize(datetime(2026, 5, 31, 18, 0)),
+                ),
+                SimpleNamespace(
+                    name="An Acoustic Evening with Trey Anastasio",
+                    start_time=denver.localize(datetime(2026, 6, 2, 19, 0)),
+                    doors_open_time=denver.localize(datetime(2026, 6, 2, 18, 0)),
+                ),
+            ]
+        )
+
+        response = chatbot_agent.build_upcoming_concert_response(
+            search_results,
+            start_index=1,
+        )
+
+        self.assertIn("After that", response["response"])
+        self.assertIn("Trey Anastasio", response["response"])
+        self.assertNotIn("Big Head Todd and The Monsters", response["response"])
+
     def test_build_concert_ticket_response_includes_link_and_sale_timing(self) -> None:
         denver = pytz.timezone("America/Denver")
         search_results = SimpleNamespace(
@@ -157,6 +189,20 @@ class ChatbotAgentMatchingTests(unittest.TestCase):
             chatbot_agent.is_upcoming_concert_request("When is Grace Potter playing?")
         )
 
+    def test_is_upcoming_concert_request_ignores_non_concert_events_prompt(self) -> None:
+        self.assertFalse(
+            chatbot_agent.is_upcoming_concert_request(
+                "What non-concert events are coming up at Red Butte Garden?"
+            )
+        )
+
+    def test_is_upcoming_concert_continuation_request_detects_after_that(self) -> None:
+        self.assertTrue(
+            chatbot_agent.is_upcoming_concert_continuation_request(
+                "What other concerts are coming up after that?"
+            )
+        )
+
     def test_is_concert_timing_request_detects_specific_show_question(self) -> None:
         self.assertTrue(
             chatbot_agent.is_concert_timing_request("When is Grace Potter playing?")
@@ -188,6 +234,75 @@ class ChatbotAgentMatchingTests(unittest.TestCase):
             chatbot_agent.is_concert_wave_list_request(
                 "Which concerts are in Wave Two?"
             )
+        )
+
+    def test_is_garden_event_request_detects_non_concert_event_question(self) -> None:
+        self.assertTrue(
+            chatbot_agent.is_garden_event_request(
+                "What classes and workshops are coming up at the Garden?"
+            )
+        )
+
+    def test_is_garden_event_request_detects_explicit_non_concert_prompt(self) -> None:
+        self.assertTrue(
+            chatbot_agent.is_garden_event_request(
+                "What non-concert events are coming up at Red Butte Garden?"
+            )
+        )
+
+    def test_is_garden_event_request_ignores_concert_question(self) -> None:
+        self.assertFalse(
+            chatbot_agent.is_garden_event_request(
+                "What concerts are coming up this summer?"
+            )
+        )
+
+    def test_is_plant_request_detects_scientific_name(self) -> None:
+        self.assertTrue(chatbot_agent.is_plant_request("Tell me about Rosa woodsii"))
+
+    @patch.object(chatbot_agent, "find_routed_concert_faq", return_value=None)
+    @patch.object(chatbot_agent, "load_faq_data", return_value=[])
+    @patch.object(chatbot_agent, "maybe_refresh_concert_cache", return_value=None)
+    @patch.object(chatbot_agent, "get_upcoming_concerts")
+    def test_get_response_uses_history_for_upcoming_continuation(
+        self,
+        mock_get_upcoming_concerts,
+        _mock_refresh,
+        _mock_load_faq,
+        _mock_find_faq,
+    ) -> None:
+        denver = pytz.timezone("America/Denver")
+        search_results = SimpleNamespace(
+            results=[
+                SimpleNamespace(
+                    name="Big Head Todd and The Monsters with Theoretical Blonde",
+                    start_time=denver.localize(datetime(2026, 5, 31, 19, 0)),
+                    doors_open_time=denver.localize(datetime(2026, 5, 31, 18, 0)),
+                ),
+                SimpleNamespace(
+                    name="An Acoustic Evening with Trey Anastasio",
+                    start_time=denver.localize(datetime(2026, 6, 2, 19, 0)),
+                    doors_open_time=denver.localize(datetime(2026, 6, 2, 18, 0)),
+                ),
+            ]
+        )
+        mock_get_upcoming_concerts.return_value = search_results
+        session_uuid = uuid4()
+
+        first_response = chatbot_agent.get_response(
+            "When is the next concert?",
+            session_uuid,
+        )
+        follow_up_response = chatbot_agent.get_response(
+            "What other concerts are coming up after that?",
+            session_uuid,
+        )
+
+        self.assertIn("Big Head Todd and The Monsters", first_response["response"])
+        self.assertIn("Trey Anastasio", follow_up_response["response"])
+        self.assertNotIn(
+            "Big Head Todd and The Monsters",
+            follow_up_response["response"],
         )
 
     def test_is_concert_wave_list_request_detects_numeric_wave_question(self) -> None:

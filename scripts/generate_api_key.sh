@@ -4,13 +4,15 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ENV_FILE="${ENV_FILE:-$HOME/.config/oakley_2/.env}"
+VENV_DIR="${VENV_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/oakley_2/.venv}"
+VENV_PYTHON="$VENV_DIR/bin/python"
 
 if [[ -f "$ENV_FILE" ]]; then
-  eval "$("$ROOT_DIR/.venv/bin/python" "$ROOT_DIR/scripts/load_env.py" "$ENV_FILE")"
+  eval "$("$VENV_PYTHON" "$ROOT_DIR/scripts/load_env.py" "$ENV_FILE")"
 fi
 
-if [[ ! -x "$ROOT_DIR/.venv/bin/python" ]]; then
-  echo "Missing virtualenv at $ROOT_DIR/.venv"
+if [[ ! -x "$VENV_PYTHON" ]]; then
+  echo "Missing virtualenv at $VENV_DIR"
   echo "Create it and install dependencies before generating an API key."
   exit 1
 fi
@@ -33,13 +35,13 @@ fi
 
 python_json_get() {
   local expression="$1"
-  "$ROOT_DIR/.venv/bin/python" -c "import json,sys; print(json.load(sys.stdin)$expression)"
+  "$VENV_PYTHON" -c "import json,sys; print(json.load(sys.stdin)$expression)"
 }
 
 http_get_json() {
   local path="$1"
   SERVICE_URL="$SERVICE_URL" PATH_SUFFIX="$path" \
-    "$ROOT_DIR/.venv/bin/python" - <<'PY'
+    "$VENV_PYTHON" - <<'PY'
 import json
 import os
 import urllib.error
@@ -62,7 +64,7 @@ http_post_form_json() {
   local path="$1"
   local bearer_token="${2:-}"
   SERVICE_URL="$SERVICE_URL" PATH_SUFFIX="$path" USERNAME="$USERNAME" PASSWORD="$PASSWORD" BEARER_TOKEN="$bearer_token" \
-    "$ROOT_DIR/.venv/bin/python" - <<'PY'
+    "$VENV_PYTHON" - <<'PY'
 import json
 import os
 import urllib.error

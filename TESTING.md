@@ -5,7 +5,7 @@
 This repository now includes a local test harness that covers the current service without requiring live OpenAI, AWS, or Power Automate access.
 
 The default suite uses Python's built-in `unittest` so it can run in minimal environments.
-Live endpoint checks are included automatically in the regular test run when the required live endpoint URL is configured.
+Live endpoint checks can be run separately when the required live credentials and URLs are configured.
 
 ## What Is Covered
 
@@ -29,7 +29,7 @@ The suite patches runtime dependencies during import so that:
 ## Run The Core Test Suite
 
 ```bash
-./.venv/bin/python -m unittest discover -s tests -v
+~/.local/share/oakley_2/.venv/bin/python -m unittest discover -s tests -v
 ```
 
 Helper script:
@@ -38,13 +38,9 @@ Helper script:
 ./scripts/run_tests.sh core
 ```
 
-If `POWER_AUTOMATE_CONCERT_DATA_FLOW_URL` is set in your env file, the discovered test suite will also run the live concert refresh test as part of this regular run. If that endpoint starts returning `401 Unauthorized`, the core suite will fail.
-
 ## Run The Live Concert Refresh Test
 
 This test calls the real `POWER_AUTOMATE_CONCERT_DATA_FLOW_URL` and will fail if the live endpoint returns an error such as `401 Unauthorized`.
-
-If that env var is configured, it is also part of the regular discovered core suite.
 
 Required env vars:
 
@@ -59,7 +55,7 @@ Run it with:
 Equivalent direct command:
 
 ```bash
-./.venv/bin/python -m unittest tests.test_live_concert_refresh -v
+~/.local/share/oakley_2/.venv/bin/python -m unittest tests.test_live_concert_refresh -v
 ```
 
 To temporarily skip it even when the endpoint URL is configured:
@@ -67,6 +63,60 @@ To temporarily skip it even when the endpoint URL is configured:
 ```bash
 SKIP_LIVE_CONCERT_REFRESH_TEST=1 ./scripts/run_tests.sh core
 ```
+
+## Run The Live Chatbot Smoke Tests
+
+These tests are opt-in and are meant to exercise the real OpenAI-backed agent plus the live Red Butte website and Django-backed data API.
+
+They cover prompts such as:
+
+- `What non-concert events are coming up at Red Butte Garden?`
+- `Tell me about Rosa woodsii.`
+- `What plants are blooming right now?`
+- a live official website lookup for concert presale timing
+
+Required env vars:
+
+- `RUN_LIVE_CHATBOT_SMOKE_TESTS=1`
+- `OPENAI_API_KEY`
+- `RED_BUTTE_DATA_API_BASE_URL`
+- `RED_BUTTE_DATA_API_KEY`
+
+Recommended runtime setting:
+
+- `CHATBOT_TEST_MODE=false`
+
+Run them with:
+
+```bash
+./scripts/run_tests.sh live
+```
+
+Equivalent direct command:
+
+```bash
+~/.local/share/oakley_2/.venv/bin/python -m unittest tests.test_live_chatbot_smoke -v
+```
+
+If `RUN_LIVE_CHATBOT_SMOKE_TESTS` is not set, the live chatbot smoke suite will be skipped.
+
+### Running Live Tests From The Running Docker Compose Stack
+
+If Red Butte Django is running in Docker Compose and `RED_BUTTE_DATA_API_BASE_URL` is set to the internal Compose URL:
+
+```bash
+RED_BUTTE_DATA_API_BASE_URL=http://web:8000/oakley-chat/data
+```
+
+then the simplest way to run the live suite is from inside the running `oakley-chat` container:
+
+```bash
+cd /home/dev/redbuttegarden.org
+env HOME=/home/dev docker compose exec -T oakley-chat ./scripts/run_tests.sh live
+```
+
+That lets the live Oakley tests resolve the Django `web` service over the Compose network instead of trying to reach it from the host.
+The `oakley-chat` container is expected to be built with all Python requirements already installed, and `run_tests.sh` will use the container's system Python directly.
 
 ## Django Consumer Boilerplate
 
@@ -132,6 +182,17 @@ By default it:
 - applies migrations
 - starts Django on `127.0.0.1:8002`
 
+## Default Local Paths
+
+Host-side Oakley scripts use these defaults:
+
+```bash
+ENV_FILE=~/.config/oakley_2/.env
+VENV_DIR=~/.local/share/oakley_2/.venv
+```
+
+The virtualenv default is intentionally outside the repo so the project directory can be bind-mounted into Docker without dragging a host `.venv` along with it.
+
 ## Default Env File Location
 
 The helper scripts now look for the env file here by default:
@@ -147,9 +208,14 @@ Example setup:
 
 ```bash
 mkdir -p ~/.config/oakley_2
+mkdir -p ~/.local/share/oakley_2
 cp .env.example ~/.config/oakley_2/.env
+python3 -m venv ~/.local/share/oakley_2/.venv
+~/.local/share/oakley_2/.venv/bin/pip install -r requirements.txt
 chmod 600 ~/.config/oakley_2/.env
 ```
+
+If you already have an old in-repo virtualenv at `/home/dev/PycharmProjects/oakley_2/.venv`, you can recreate or move it to `~/.local/share/oakley_2/.venv` and then delete the repo-local copy.
 
 You can still override the location per command:
 
@@ -158,6 +224,10 @@ ENV_FILE=/some/other/path/.env ./scripts/run_server.sh
 ENV_FILE=/some/other/path/.env ./scripts/run_tests.sh
 ENV_FILE=/some/other/path/.env ./scripts/generate_api_key.sh <username>
 ENV_FILE=/some/other/path/.env ./scripts/run_django_consumer.sh
+VENV_DIR=/some/other/path/.venv ./scripts/run_server.sh
+VENV_DIR=/some/other/path/.venv ./scripts/run_tests.sh
+VENV_DIR=/some/other/path/.venv ./scripts/generate_api_key.sh <username>
+VENV_DIR=/some/other/path/.venv ./scripts/run_django_consumer.sh
 ```
 
 ## Notes
