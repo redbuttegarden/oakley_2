@@ -1,0 +1,4 @@
+interface:
+  display_name: "Red Butte Site Parser"
+  short_description: "Parse redbuttegarden.org pages for site-grounded answers."
+  default_prompt: "Use this skill to fetch and parse Red Butte Garden webpages when cached concert data is missing or incomplete."

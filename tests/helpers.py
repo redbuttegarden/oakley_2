@@ -31,6 +31,7 @@ PROJECT_MODULES = (
     "html_format_agent",
     "logging_config",
     "models",
+    "red_butte_site_search",
     "tools",
     "tools.get_concert_events_from_cache",
     "utils",
@@ -89,6 +90,7 @@ def build_fake_chatbot_agent_module() -> ModuleType:
             "What else can you help me with?",
             "Tell me what concerts are going on.",
         ],
+        "messages": [{"kind": "final", "response": "Testing"}],
     }
     return fake_module
 

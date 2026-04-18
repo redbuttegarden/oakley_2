@@ -11,10 +11,12 @@ from tests.helpers import load_project_modules
 
 modules = load_project_modules(
     "chatbot_agent",
+    "red_butte_site_search",
     "tools.get_concert_events_from_cache",
     stub_html_format_agent=True,
 )
 chatbot_agent = modules["chatbot_agent"]
+red_butte_site_search = modules["red_butte_site_search"]
 concert_tool_module = modules["tools.get_concert_events_from_cache"]
 
 
@@ -112,6 +114,39 @@ class ChatbotAgentMatchingTests(unittest.TestCase):
         self.assertIn("Big Head Todd and The Monsters", response["response"])
         self.assertNotIn("Trey Anastasio", response["response"])
 
+    def test_build_concert_ticket_response_includes_link_and_sale_timing(self) -> None:
+        denver = pytz.timezone("America/Denver")
+        search_results = SimpleNamespace(
+            results=[
+                SimpleNamespace(
+                    name="Grace Potter",
+                    start_time=denver.localize(datetime(2026, 6, 16, 19, 0)),
+                    doors_open_time=denver.localize(datetime(2026, 6, 16, 18, 0)),
+                    purchaseURL="https://tickets.example.com/grace-potter",
+                    is_sold_out=False,
+                    status_code="notOnSale",
+                    on_sale_time=denver.localize(datetime(2026, 4, 20, 19, 0)),
+                    pre_sale_start_time=denver.localize(datetime(2026, 4, 20, 19, 0)),
+                )
+            ]
+        )
+
+        response = chatbot_agent.build_concert_ticket_response(search_results)
+
+        self.assertIn('href="https://tickets.example.com/grace-potter"', response["response"])
+        self.assertIn("Tickets are not on sale yet.", response["response"])
+        self.assertIn("April 20, 2026 at 7:00 PM MDT", response["response"])
+
+    def test_render_response_html_auto_links_plain_urls(self) -> None:
+        html = chatbot_agent.render_response_html(
+            "You can buy tickets here: https://tickets.example.com/grace-potter"
+        )
+
+        self.assertIn(
+            '<a href="https://tickets.example.com/grace-potter"',
+            html,
+        )
+
     def test_is_upcoming_concert_request_detects_next_concert_question(self) -> None:
         self.assertTrue(
             chatbot_agent.is_upcoming_concert_request("When is the next concert at Red Butte Garden?")
@@ -126,6 +161,137 @@ class ChatbotAgentMatchingTests(unittest.TestCase):
         self.assertTrue(
             chatbot_agent.is_concert_timing_request("When is Grace Potter playing?")
         )
+
+    def test_is_concert_ticket_purchase_request_detects_buying_question(self) -> None:
+        self.assertTrue(
+            chatbot_agent.is_concert_ticket_purchase_request(
+                "Where can I buy tickets for Grace Potter?"
+            )
+        )
+
+    def test_is_concert_sales_site_lookup_request_detects_member_presale_question(self) -> None:
+        self.assertTrue(
+            chatbot_agent.is_concert_sales_site_lookup_request(
+                "When is the RBG member pre-sale?"
+            )
+        )
+
+    def test_build_concert_sales_site_lookup_response_uses_official_site_match(self) -> None:
+        site_match = {
+            "url": "https://redbuttegarden.org/concerts/",
+            "title": "Concerts | Red Butte Garden",
+            "top_matches": [
+                {
+                    "text": "Red Butte Garden member pre-sale begins Tuesday, April 21 at 7:00 PM Mountain Time.",
+                    "score": 12,
+                },
+                {
+                    "text": "Public on-sale begins Wednesday, April 22 at 10:00 AM Mountain Time.",
+                    "score": 9,
+                },
+            ],
+        }
+
+        response = chatbot_agent.build_concert_sales_site_lookup_response(
+            "When is the RBG member pre-sale?",
+            site_match,
+        )
+
+        self.assertIn("I checked the", response["response"])
+        self.assertIn("member pre-sale begins Tuesday, April 21", response["response"])
+        self.assertEqual(response["messages"][0]["kind"], "status")
+        self.assertEqual(response["messages"][1]["kind"], "final")
+
+    def test_find_routed_concert_faq_matches_stable_policy_question(self) -> None:
+        faq_data = [
+            {
+                "question": "Parking and Driving Directions",
+                "answer": "Use the upper lot and arrive early.",
+                "embedding": [0.0, 0.0],
+            },
+            {
+                "question": "Chair and Blanket Rules",
+                "answer": "Low-back chairs and blankets are allowed.",
+                "embedding": [0.0, 0.0],
+            },
+        ]
+
+        match = chatbot_agent.find_routed_concert_faq(
+            "Where should I park for a concert?",
+            faq_data,
+        )
+
+        self.assertEqual(match["question"], "Parking and Driving Directions")
+
+    def test_find_routed_concert_faq_ignores_presale_timing_question(self) -> None:
+        faq_data = [
+            {
+                "question": "Parking and Driving Directions",
+                "answer": "Use the upper lot and arrive early.",
+                "embedding": [0.0, 0.0],
+            }
+        ]
+
+        match = chatbot_agent.find_routed_concert_faq(
+            "When is the member pre-sale?",
+            faq_data,
+        )
+
+        self.assertIsNone(match)
+
+    def test_build_concert_faq_response_uses_faq_source_link(self) -> None:
+        response = chatbot_agent.build_concert_faq_response(
+            {
+                "question": "Parking and Driving Directions",
+                "answer": "Use the upper lot and arrive early.",
+            }
+        )
+
+        self.assertIn("concert FAQ", response["response"])
+        self.assertIn("Use the upper lot and arrive early.", response["response"])
+
+    def test_get_response_uses_official_site_lookup_for_member_presale_question(self) -> None:
+        with patch.object(
+            chatbot_agent,
+            "find_best_site_match",
+            return_value={
+                "url": "https://redbuttegarden.org/concerts/",
+                "title": "Concerts | Red Butte Garden",
+                "top_matches": [
+                    {
+                        "text": "Red Butte Garden member pre-sale begins Tuesday, April 21 at 7:00 PM Mountain Time.",
+                        "score": 12,
+                    }
+                ],
+            },
+        ):
+            response = chatbot_agent.get_response(
+                "When is the RBG member pre-sale?",
+                datetime.now().strftime("00000000-0000-0000-0000-%012d" % 1),
+            )
+
+        self.assertIn("member pre-sale begins Tuesday, April 21", response["response"])
+        self.assertEqual(response["messages"][0]["kind"], "status")
+
+    def test_get_response_uses_deterministic_concert_faq_route(self) -> None:
+        with patch.object(
+            chatbot_agent,
+            "load_faq_data",
+            return_value=[
+                {
+                    "question": "Parking and Driving Directions",
+                    "answer": "Use the upper lot and arrive early.",
+                    "embedding": [0.0, 0.0],
+                }
+            ],
+        ):
+            response = chatbot_agent.get_response(
+                "Where should I park for a concert?",
+                datetime.now().strftime("00000000-0000-0000-0000-%012d" % 2),
+            )
+
+        self.assertIn("Use the upper lot and arrive early.", response["response"])
+        self.assertEqual(response["messages"][0]["kind"], "final")
 
     def test_find_most_relevant_faq_returns_best_match(self) -> None:
         faq_data = [
@@ -150,6 +316,88 @@ class ChatbotAgentMatchingTests(unittest.TestCase):
             )
 
         self.assertIsNone(result)
+
+
+class RedButteSiteSearchTests(unittest.TestCase):
+    def test_find_best_site_match_returns_concert_page_for_presale_query(self) -> None:
+        page_html = """
+        <html>
+          <head><title>Concerts | Red Butte Garden</title></head>
+          <body>
+            <main>
+              <h1>Outdoor Concert Series</h1>
+              <p>Red Butte Garden member pre-sale begins Tuesday, April 21 at 7:00 PM Mountain Time.</p>
+              <p>Public on-sale begins Wednesday, April 22 at 10:00 AM Mountain Time.</p>
+            </main>
+          </body>
+        </html>
+        """
+
+        class FakeResponse:
+            def __init__(self, text: str) -> None:
+                self.text = text
+
+            def raise_for_status(self) -> None:
+                return None
+
+        def fake_get(url: str, timeout: float, headers: dict[str, str]):
+            return FakeResponse(page_html)
+
+        result = red_butte_site_search.find_best_site_match(
+            "When is the Red Butte Garden member pre-sale?",
+            candidate_urls=("https://redbuttegarden.org/concerts/",),
+            request_get=fake_get,
+        )
+
+        self.assertEqual(result["url"], "https://redbuttegarden.org/concerts/")
+        self.assertIn("member pre-sale begins", result["top_matches"][0]["text"])
+
+    def test_find_best_site_match_prefers_schedule_line_over_faq_question(self) -> None:
+        concerts_html = """
+        <html>
+          <head><title>Concerts | Red Butte Garden</title></head>
+          <body>
+            <main>
+              <h1>Outdoor Concert Series</h1>
+              <p>Red Butte Garden member pre-sale begins Tuesday, April 21 at 7:00 PM Mountain Time.</p>
+              <p>Public on-sale begins Wednesday, April 22 at 10:00 AM Mountain Time.</p>
+            </main>
+          </body>
+        </html>
+        """
+        faq_html = """
+        <html>
+          <head><title>Concert FAQ | Red Butte Garden</title></head>
+          <body>
+            <main>
+              <div class="accordion-item">
+                <button class="accordion-button">Do members get presale access?</button>
+                <div class="accordion-body">Yes, members receive presale access before the public sale.</div>
+              </div>
+            </main>
+          </body>
+        </html>
+        """
+
+        class FakeResponse:
+            def __init__(self, text: str) -> None:
+                self.text = text
+
+            def raise_for_status(self) -> None:
+                return None
+
+        def fake_get(url: str, timeout: float, headers: dict[str, str]):
+            if url.endswith("/concerts/concert-faq/"):
+                return FakeResponse(faq_html)
+            return FakeResponse(concerts_html)
+
+        result = red_butte_site_search.find_best_site_match(
+            "When is the Red Butte Garden member pre-sale for the Outdoor Concert Series?",
+            request_get=fake_get,
+        )
+
+        self.assertEqual(result["url"], "https://redbuttegarden.org/concerts/")
+        self.assertIn("Tuesday, April 21", result["top_matches"][0]["text"])
 
 
 if __name__ == "__main__":

@@ -3,7 +3,7 @@ from html import escape
 import json
 import os
 import re
-from typing import Optional
+from typing import Any, Optional
 from uuid import UUID
 
 import boto3
@@ -19,6 +19,7 @@ from instructor.exceptions import InstructorRetryException
 
 from chatbot_schemas import CustomOutputSchema, ConcertInfoOutputSchema
 from embedding_utils import get_embedding, cosine_similarity
+from red_butte_site_search import find_best_site_match
 
 from tools.get_concert_events_from_cache import (
     ConcertCacheSearchTool,
@@ -35,12 +36,43 @@ from tools.refresh_concert_cache import (
     RefreshConcertCacheToolOutputSchema,
 )
 from logging_config import setup_logger
-from html_format_agent import html_format_agent
 
 dynamodb = boto3.resource("dynamodb")
 table = dynamodb.Table("ChatbotMemory")
 
 FAQ_SIMILARITY_THRESHOLD = 0.4
+CONCERT_FAQ_SOURCE_URL = "https://redbuttegarden.org/concerts/concert-faq/"
+FAQ_MATCH_STOPWORDS = {
+    "a",
+    "an",
+    "and",
+    "are",
+    "at",
+    "but",
+    "by",
+    "can",
+    "do",
+    "for",
+    "from",
+    "how",
+    "i",
+    "if",
+    "in",
+    "is",
+    "it",
+    "my",
+    "of",
+    "on",
+    "or",
+    "the",
+    "to",
+    "we",
+    "what",
+    "when",
+    "where",
+    "with",
+    "you",
+}
 
 logger = setup_logger(__name__)
 
@@ -87,6 +119,16 @@ CONCERT_TIMING_PATTERNS = (
     r"\bplaying\b",
 )
 
+CONCERT_TICKET_PURCHASE_PATTERNS = (
+    r"\bhow do i buy\b",
+    r"\bwhere can i buy\b",
+    r"\bwhere do i buy\b",
+    r"\bbuy tickets?\b",
+    r"\bpurchase tickets?\b",
+    r"\bget tickets?\b",
+    r"\bwhere.*tickets?\b",
+)
+
 CONCERT_CACHE_RELEVANT_PATTERNS = (
     *UPCOMING_CONCERT_PATTERNS,
     *CONCERT_TIMING_PATTERNS,
@@ -98,6 +140,57 @@ CONCERT_CACHE_RELEVANT_PATTERNS = (
     r"\bsold out\b",
     r"\bpresale\b",
     r"\blineup\b",
+)
+
+CONCERT_SALES_SITE_LOOKUP_PATTERNS = (
+    r"\bmember (?:pre-?sale)\b",
+    r"\bpre-?sale\b",
+    r"\bpublic on-?sale\b",
+    r"\bpublic sale\b",
+    r"\bon-?sale\b",
+    r"\btickets? (?:go|are) on sale\b",
+    r"\bwhen .*tickets? (?:go|are) on sale\b",
+    r"\bwhen .*member .*pre-?sale\b",
+)
+
+CONCERT_FAQ_POLICY_PATTERNS = (
+    r"\bparking\b",
+    r"\bpark\b",
+    r"\bre-?entry\b",
+    r"\bchair\b",
+    r"\bblanket\b",
+    r"\baccessib",
+    r"\bada\b",
+    r"\bwheelchair\b",
+    r"\bfood\b",
+    r"\bbeverage\b",
+    r"\bdrink\b",
+    r"\bwater\b",
+    r"\bbring\b",
+    r"\bcamera\b",
+    r"\bphoto",
+    r"\bvideo\b",
+    r"\bchildren\b",
+    r"\bkids\b",
+    r"\bweather\b",
+    r"\brain\b",
+    r"\bservice animal\b",
+    r"\bservice dog\b",
+    r"\bpet\b",
+    r"\bbike\b",
+    r"\bbicycle\b",
+    r"\bsmok",
+    r"\bvap",
+    r"\bday[- ]of[- ]show\b",
+    r"\bthird party\b",
+    r"\breseller\b",
+    r"\bbroker\b",
+    r"\bfan club\b",
+    r"\bline\b",
+    r"\bqueue\b",
+    r"\bcapacity\b",
+    r"\bimproper conduct\b",
+    r"\bdisruptive\b",
 )
 
 
@@ -116,6 +209,32 @@ def is_concert_cache_relevant_request(user_input: str) -> bool:
     return any(re.search(pattern, normalized_input) for pattern in CONCERT_CACHE_RELEVANT_PATTERNS)
 
 
+def is_concert_ticket_purchase_request(user_input: str) -> bool:
+    normalized_input = user_input.lower()
+    return any(
+        re.search(pattern, normalized_input) for pattern in CONCERT_TICKET_PURCHASE_PATTERNS
+    )
+
+
+def is_concert_sales_site_lookup_request(user_input: str) -> bool:
+    normalized_input = user_input.lower()
+    return any(
+        re.search(pattern, normalized_input)
+        for pattern in CONCERT_SALES_SITE_LOOKUP_PATTERNS
+    )
+
+
+def is_concert_faq_policy_request(user_input: str) -> bool:
+    normalized_input = user_input.lower()
+    if is_concert_sales_site_lookup_request(user_input):
+        return False
+
+    return any(
+        re.search(pattern, normalized_input)
+        for pattern in CONCERT_FAQ_POLICY_PATTERNS
+    )
+
+
 def format_concert_date(value) -> str:
     return value.strftime("%B %d, %Y").replace(" 0", " ")
 
@@ -124,8 +243,300 @@ def format_concert_time(value) -> str:
     return value.strftime("%I:%M %p").lstrip("0")
 
 
+def format_concert_datetime(value: datetime) -> str:
+    return value.strftime("%B %d, %Y at %I:%M %p %Z").replace(" 0", " ")
+
+
 def format_context_datetime(value: datetime) -> str:
     return value.astimezone().strftime("%Y-%m-%d %I:%M %p %Z").replace(" 0", " ")
+
+
+def normalize_match_text(text: str) -> str:
+    normalized_text = re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
+    replacements = {
+        "kids": "children",
+        "kid": "children",
+        "child": "children",
+        "park": "parking",
+        "parks": "parking",
+        "chairs": "chair",
+        "blankets": "blanket",
+        "smoke": "smoking",
+        "smokes": "smoking",
+        "vape": "vaping",
+        "vapes": "vaping",
+        "dog": "animal",
+        "dogs": "animal",
+        "pets": "animal",
+        "photo": "photography",
+        "photos": "photography",
+        "picture": "photography",
+        "pictures": "photography",
+    }
+    for source, target in replacements.items():
+        normalized_text = re.sub(rf"\b{source}\b", target, normalized_text)
+    return normalized_text
+
+
+def tokenize_match_text(text: str) -> set[str]:
+    return {
+        token
+        for token in normalize_match_text(text).split()
+        if len(token) > 2 and token not in FAQ_MATCH_STOPWORDS
+    }
+
+
+def render_response_html(response_text: str) -> str:
+    url_pattern = re.compile(r"https?://[^\s<>\"]+")
+    normalized_text = (response_text or "").strip()
+    if not normalized_text:
+        return "<p></p>"
+
+    def render_inline(text: str) -> str:
+        parts: list[str] = []
+        last_end = 0
+        for match in url_pattern.finditer(text):
+            parts.append(escape(text[last_end:match.start()]))
+            url = match.group(0)
+            safe_url = escape(url, quote=True)
+            parts.append(
+                f'<a href="{safe_url}" target="_blank" rel="noopener noreferrer">{safe_url}</a>'
+            )
+            last_end = match.end()
+
+        parts.append(escape(text[last_end:]))
+        return "".join(parts).replace("\n", "<br />")
+
+    paragraphs = re.split(r"\n\s*\n", normalized_text)
+    return "".join(f"<p>{render_inline(paragraph)}</p>" for paragraph in paragraphs if paragraph.strip())
+
+
+def build_ticket_purchase_link(purchase_url: str) -> str:
+    safe_url = escape(purchase_url, quote=True)
+    return (
+        f'<a href="{safe_url}" target="_blank" rel="noopener noreferrer">'
+        "official ticket page</a>"
+    )
+
+
+def build_concert_ticket_response(
+    search_results: ConcertCacheSearchToolOutputSchema,
+) -> dict[str, str | list[str]]:
+    if not search_results.results:
+        return {
+            "response": "<p>I couldn&apos;t find that concert in the current cache.</p>",
+            "suggested_prompts": [
+                "What concerts are coming up next?",
+                "Can you show me the concert lineup?",
+                "Do members get concert presale access?",
+            ],
+        }
+
+    concert = search_results.results[0]
+    response_parts = [
+        (
+            f"<p>For <strong>{escape(concert.name)}</strong>, the "
+            f"{build_ticket_purchase_link(concert.purchaseURL)} is the best place to check tickets.</p>"
+        )
+    ]
+    now = datetime.now(concert.start_time.tzinfo)
+
+    if concert.is_sold_out:
+        response_parts.append(
+            "<p>The current cache shows this concert as <strong>sold out</strong>.</p>"
+        )
+    elif (
+        concert.status_code == "notOnSale"
+        or (concert.on_sale_time is not None and concert.on_sale_time > now)
+    ):
+        if (
+            concert.pre_sale_start_time is not None
+            and concert.on_sale_time is not None
+            and concert.pre_sale_start_time != concert.on_sale_time
+        ):
+            response_parts.append(
+                f"<p>Tickets are not on sale yet. Member presale starts "
+                f"<strong>{format_concert_datetime(concert.pre_sale_start_time)}</strong>, "
+                f"and public sales begin <strong>{format_concert_datetime(concert.on_sale_time)}</strong>.</p>"
+            )
+        elif concert.on_sale_time is not None:
+            response_parts.append(
+                f"<p>Tickets are not on sale yet. They become available "
+                f"<strong>{format_concert_datetime(concert.on_sale_time)}</strong>.</p>"
+            )
+        else:
+            response_parts.append(
+                "<p>Tickets are not on sale yet according to the current concert cache.</p>"
+            )
+    else:
+        response_parts.append(
+            "<p>The current cache indicates tickets are available now.</p>"
+        )
+
+    return {
+        "response": "".join(response_parts),
+        "suggested_prompts": [
+            "When does that concert start?",
+            "Is that concert sold out?",
+            "What other concerts are coming up?",
+        ],
+    }
+
+
+def build_response_payload(
+    response_html: str,
+    suggested_prompts: list[str],
+    messages: Optional[list[dict[str, str]]] = None,
+) -> dict[str, Any]:
+    return {
+        "response": response_html,
+        "suggested_prompts": suggested_prompts,
+        "messages": messages
+        or [{"kind": "final", "response": response_html}],
+    }
+
+
+def score_concert_faq_match(user_input: str, faq_item: dict[str, str]) -> int:
+    query_tokens = tokenize_match_text(user_input)
+    question_tokens = tokenize_match_text(faq_item["question"])
+    answer_tokens = tokenize_match_text(faq_item["answer"])
+    score = 0
+
+    score += 4 * len(query_tokens & question_tokens)
+    score += 1 * len(query_tokens & answer_tokens)
+
+    normalized_query = normalize_match_text(user_input)
+    normalized_question = normalize_match_text(faq_item["question"])
+    if normalized_question and normalized_question in normalized_query:
+        score += 8
+
+    return score
+
+
+def find_routed_concert_faq(
+    user_input: str,
+    faq_data: list[dict[str, str]],
+) -> Optional[dict[str, str]]:
+    if not is_concert_faq_policy_request(user_input):
+        return None
+
+    scored_items = sorted(
+        (
+            {
+                "faq": faq_item,
+                "score": score_concert_faq_match(user_input, faq_item),
+            }
+            for faq_item in faq_data
+        ),
+        key=lambda item: item["score"],
+        reverse=True,
+    )
+    if not scored_items or scored_items[0]["score"] < 4:
+        return None
+
+    top_item = scored_items[0]
+    second_score = scored_items[1]["score"] if len(scored_items) > 1 else 0
+    if top_item["score"] < second_score + 2:
+        return None
+
+    return top_item["faq"]
+
+
+def build_concert_faq_response(
+    faq_item: dict[str, str],
+) -> dict[str, Any]:
+    source_url = escape(CONCERT_FAQ_SOURCE_URL, quote=True)
+    response_html = (
+        f"<p>According to the <a href=\"{source_url}\" target=\"_blank\" "
+        f"rel=\"noopener noreferrer\">Red Butte Garden concert FAQ</a>:</p>"
+        f"<p>{escape(faq_item['answer'])}</p>"
+    )
+    return build_response_payload(
+        response_html=response_html,
+        suggested_prompts=[
+            "What else should I know before the show?",
+            "What are the parking rules?",
+            "What can I bring to the concert?",
+        ],
+    )
+
+
+def build_official_site_lookup_status_message() -> str:
+    return (
+        "<p>I&apos;m checking the official Red Butte Garden website for the latest "
+        "ticket-sale details. This may take a little longer.</p>"
+    )
+
+
+def build_concert_sales_site_lookup_response(
+    user_input: str,
+    site_match: Optional[dict[str, Any]],
+) -> dict[str, Any]:
+    status_html = build_official_site_lookup_status_message()
+
+    if not site_match:
+        response_html = (
+            "<p>I couldn&apos;t confirm that from the official Red Butte Garden website just now.</p>"
+            "<p>Please check the <a href=\"https://redbuttegarden.org/concerts/\" "
+            "target=\"_blank\" rel=\"noopener noreferrer\">concerts page</a> for the latest sale timing.</p>"
+        )
+        return build_response_payload(
+            response_html=response_html,
+            suggested_prompts=[
+                "Where can I find the concert FAQ?",
+                "When do public ticket sales begin?",
+                "What concerts are coming up?",
+            ],
+            messages=[
+                {"kind": "status", "response": status_html},
+                {"kind": "final", "response": response_html},
+            ],
+        )
+
+    top_matches = [
+        match for match in site_match.get("top_matches", []) if match.get("score", 0) > 0
+    ]
+    primary_match = top_matches[0]
+    supporting_match = next(
+        (
+            match
+            for match in top_matches[1:]
+            if match["text"] != primary_match["text"]
+            and (
+                "public" in match["text"].lower()
+                or "sale" in match["text"].lower()
+                or "pre-sale" in match["text"].lower()
+                or "presale" in match["text"].lower()
+            )
+        ),
+        None,
+    )
+
+    source_url = escape(site_match["url"], quote=True)
+    source_label = escape(site_match.get("title") or "official Red Butte Garden page")
+    response_parts = [
+        (
+            f"<p>I checked the <a href=\"{source_url}\" target=\"_blank\" "
+            f"rel=\"noopener noreferrer\">{source_label}</a>.</p>"
+        ),
+        f"<p>{escape(primary_match['text'])}</p>",
+    ]
+    if supporting_match:
+        response_parts.append(f"<p>{escape(supporting_match['text'])}</p>")
+
+    response_html = "".join(response_parts)
+    return build_response_payload(
+        response_html=response_html,
+        suggested_prompts=[
+            "When do public ticket sales begin?",
+            "Where can I buy concert tickets?",
+            "What concerts are coming up?",
+        ],
+        messages=[
+            {"kind": "status", "response": status_html},
+            {"kind": "final", "response": response_html},
+        ],
+    )
 
 
 def maybe_refresh_concert_cache(
@@ -135,6 +546,7 @@ def maybe_refresh_concert_cache(
     if not is_concert_cache_relevant_request(user_input):
         return None
 
+    logger.info("Tool route: refresh_concert_cache")
     tool = refresh_tool or RefreshConcertCacheTool(
         config=RefreshConcertCacheToolConfig()
     )
@@ -283,7 +695,7 @@ def load_faq_data(faq_file_path: str) -> list:
     return faq_data
 
 
-def get_response(user_input: str, session_uuid: UUID) -> dict[str, str]:
+def get_response(user_input: str, session_uuid: UUID) -> dict[str, Any]:
     """
     Given a user input, return a response from the chatbot.
     :param session_uuid: UUID for tracking a unique end-user session.
@@ -319,11 +731,34 @@ def get_response(user_input: str, session_uuid: UUID) -> dict[str, str]:
         )
 
     input_schema = BasicChatInputSchema(chat_message=user_input)
+    if is_concert_sales_site_lookup_request(user_input):
+        logger.info("Tool route: official_red_butte_site_lookup")
+        try:
+            site_match = find_best_site_match(user_input)
+        except Exception as e:
+            logger.warning(f"Official Red Butte site lookup failed: {e}")
+            site_match = None
+        return build_concert_sales_site_lookup_response(user_input, site_match)
+
+    faq_data: list = load_faq_data("cache/faq_cache_with_embeddings.json")
+    routed_faq = find_routed_concert_faq(user_input, faq_data)
+    if routed_faq:
+        logger.info(
+            "Tool route: deterministic_concert_faq matched '%s'",
+            routed_faq["question"],
+        )
+        return build_concert_faq_response(routed_faq)
+
     if is_upcoming_concert_request(user_input):
+        logger.info("Tool route: upcoming_concert_cache_lookup")
         try:
             search_results = get_upcoming_concerts(max_results=5)
             logger.info(f"Upcoming concert cache search results: {search_results}")
-            return build_upcoming_concert_response(search_results)
+            upcoming_response = build_upcoming_concert_response(search_results)
+            return build_response_payload(
+                response_html=upcoming_response["response"],
+                suggested_prompts=upcoming_response["suggested_prompts"],
+            )
         except Exception as e:
             logger.warning(f"Upcoming concert cache search failed: {e}")
             search_results_provider = ConcertCacheSearchResultsProvider(
@@ -361,22 +796,34 @@ def get_response(user_input: str, session_uuid: UUID) -> dict[str, str]:
         concert_cache_search_input: Optional[ConcertCacheToolInputSchema] = None
 
         try:
+            logger.info("Tool route: concert_name_extraction_agent")
             concert_info_agent_response = concert_info_agent.run(input_schema)
             logger.info(f"Concert Cache Info Agent Response: {concert_info_agent_response}")
             concert_name = concert_info_agent_response.concert_name.strip()
             if concert_name:
                 concert_cache_search_input = ConcertCacheToolInputSchema(name=concert_name)
         except InstructorRetryException as e:
-            logger.error("Concert Cache Info Agent Retry exception:", e)
+            logger.error("Concert Cache Info Agent Retry exception: %s", e)
         except Exception as e:
             logger.error(f"Concert cache info agent failed: {e}")
 
         if concert_cache_search_input:
             try:
+                logger.info("Tool route: concert_cache_search")
                 search_results = concert_cache_search_tool.run(concert_cache_search_input)
                 logger.info(f"Concert cache search results: {search_results}")
+                if is_concert_ticket_purchase_request(user_input):
+                    ticket_response = build_concert_ticket_response(search_results)
+                    return build_response_payload(
+                        response_html=ticket_response["response"],
+                        suggested_prompts=ticket_response["suggested_prompts"],
+                    )
                 if is_concert_timing_request(user_input):
-                    return build_concert_timing_response(search_results)
+                    timing_response = build_concert_timing_response(search_results)
+                    return build_response_payload(
+                        response_html=timing_response["response"],
+                        suggested_prompts=timing_response["suggested_prompts"],
+                    )
                 search_results_provider = ConcertCacheSearchResultsProvider(
                     "Concert Info Search Results", search_results
                 )
@@ -385,14 +832,6 @@ def get_response(user_input: str, session_uuid: UUID) -> dict[str, str]:
                 search_results_provider = ConcertCacheSearchResultsProvider(
                     "Search Failed", e
                 )
-
-    faq_data: list = load_faq_data("cache/faq_cache_with_embeddings.json")
-
-    best_faq: Optional[dict[str, str]] = find_most_relevant_faq(user_input, faq_data)
-
-    faq_answer: str = ""
-    if best_faq:
-        faq_answer: str = best_faq["answer"]
 
     if history.get_message_count() == 0:
         # Initialize history with an initial message from the assistant
@@ -442,11 +881,6 @@ The current date and time is {current_datetime_string}
             "The local concert cache refresh time is unavailable."
         )
 
-    if faq_answer:
-        background.append(
-            f"A relevant answer from Red Butte Garden's concert FAQ is provided as follows: {faq_answer}."
-        )
-
     # Custom system prompt
     system_prompt_generator = SystemPromptGenerator(
         background=background,
@@ -490,10 +924,16 @@ The current date and time is {current_datetime_string}
     try:
         response = agent.run(input_schema)
     except InstructorRetryException as e:
-        logger.error("Retry exception:", e)
+        logger.error("Retry exception: %s", e)
         return {
             "response": "Sorry, I'm having trouble processing your request. Please try again later.",
             "suggested_prompts": [],
+            "messages": [
+                {
+                    "kind": "final",
+                    "response": "Sorry, I'm having trouble processing your request. Please try again later.",
+                }
+            ],
         }
 
     # Display the agent's response
@@ -507,15 +947,11 @@ The current date and time is {current_datetime_string}
 
     save_user_history(session_uuid, history)
 
-    # Convert the response message to HTML
-    html_agent_input_schema = BasicChatInputSchema(chat_message=response_text)
-    html_response = html_format_agent.run(html_agent_input_schema)
-
-    response_html : str = html_response.chat_message
+    response_html = render_response_html(response_text)
 
     logger.info(f'HTML conversion response: {response_html}')
 
-    return {
-        "response": response_html,
-        "suggested_prompts": response.suggested_user_prompts,
-    }
+    return build_response_payload(
+        response_html=response_html,
+        suggested_prompts=response.suggested_user_prompts,
+    )

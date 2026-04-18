@@ -50,8 +50,12 @@ class ChatProxyViewTests(SimpleTestCase):
     @patch("chatproxy.views.ChatbotServiceClient.chat")
     def test_send_chat_returns_message_html(self, mock_chat):
         mock_chat.return_value = {
-            "response": "<p>Concert gates open at 6 PM.</p>",
+            "response": '<p>Concert gates open at 6 PM. <a href="https://tickets.example.com/show">Buy tickets</a></p>',
             "suggested_prompts": ["What can I bring?"],
+            "messages": [
+                {"kind": "status", "response": "<p>Checking official site...</p>"},
+                {"kind": "final", "response": '<p>Concert gates open at 6 PM. <a href="https://tickets.example.com/show">Buy tickets</a></p>'},
+            ],
         }
 
         response = self.client.post("/chat/send/", data={"message": "When do gates open?"})
@@ -59,6 +63,7 @@ class ChatProxyViewTests(SimpleTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "Oakley")
         self.assertContains(response, "Concert gates open at 6 PM.")
+        self.assertContains(response, 'href="https://tickets.example.com/show"', html=False)
         self.assertContains(response, "What can I bring?")
 
     def test_send_chat_requires_message(self):

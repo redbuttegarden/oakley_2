@@ -40,6 +40,15 @@ class ConcertCacheSearchResultItemSchema(BaseIOSchema):
     genre: str = Field(..., description="Genre/subcategory of the event")
     purchaseURL: str = Field(..., description="Link to ticket vendor for event purchase")
     is_sold_out: bool = Field(..., description="Whether the concert is currently sold out")
+    status_code: str = Field(..., description="Machine-readable event status")
+    on_sale_time: Optional[datetime] = Field(
+        default=None,
+        description="When tickets go on sale, if known",
+    )
+    pre_sale_start_time: Optional[datetime] = Field(
+        default=None,
+        description="When presale starts, if known",
+    )
 
 
 class ConcertCacheSearchToolOutputSchema(BaseIOSchema):
@@ -129,13 +138,16 @@ class ConcertCacheSearchTool(BaseTool[ConcertCacheToolInputSchema, ConcertCacheS
                     doors_open_time=result["doorsOpenTime"],
                     status=result["statusMsg"],
                     performers=result['performers'],
-                    genre=result['subcategory'],
-                    purchaseURL=result['purchaseURL'],
-                    is_sold_out=result.get("isSoldOut", False),
-                )
-                for result in filtered_results
-            ],
-        )
+                genre=result['subcategory'],
+                purchaseURL=result['purchaseURL'],
+                is_sold_out=result.get("isSoldOut", False),
+                status_code=result.get("status", ""),
+                on_sale_time=result.get("onSaleTime"),
+                pre_sale_start_time=result.get("preSaleStartTime"),
+            )
+            for result in filtered_results
+        ],
+    )
 
 
 def load_concert_cache(cache_path: str = CONCERT_CACHE_PATH) -> list[dict[str, Any]]:
@@ -168,15 +180,24 @@ def normalize_concert(concert: dict[str, Any]) -> dict[str, Any]:
     normalized_concert = dict(concert)
     mountain_tz = pytz.timezone("America/Denver")
 
-    start_time = datetime.strptime(
-        normalized_concert["startTime"], "%Y-%m-%dT%H:%M:%SZ"
-    ).replace(tzinfo=pytz.UTC)
-    doors_open_time = datetime.strptime(
-        normalized_concert["doorsOpenTime"], "%Y-%m-%dT%H:%M:%SZ"
-    ).replace(tzinfo=pytz.UTC)
+    def parse_timestamp(value: Optional[str]) -> Optional[datetime]:
+        if not value:
+            return None
+
+        return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(
+            tzinfo=pytz.UTC
+        )
+
+    start_time = parse_timestamp(normalized_concert["startTime"])
+    doors_open_time = parse_timestamp(normalized_concert["doorsOpenTime"])
 
     normalized_concert["startTime"] = start_time.astimezone(mountain_tz)
     normalized_concert["doorsOpenTime"] = doors_open_time.astimezone(mountain_tz)
+    for key in ("onSaleTime", "preSaleStartTime"):
+        timestamp = parse_timestamp(normalized_concert.get(key))
+        normalized_concert[key] = (
+            timestamp.astimezone(mountain_tz) if timestamp is not None else None
+        )
 
     keys_to_keep = ["name", "role", "website", "socialLinks"]
     normalized_concert["performers"] = [
@@ -220,6 +241,9 @@ def get_upcoming_concerts(
                 genre=result["subcategory"],
                 purchaseURL=result["purchaseURL"],
                 is_sold_out=result.get("isSoldOut", False),
+                status_code=result.get("status", ""),
+                on_sale_time=result.get("onSaleTime"),
+                pre_sale_start_time=result.get("preSaleStartTime"),
             )
             for result in filtered_results
         ]

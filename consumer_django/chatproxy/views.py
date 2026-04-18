@@ -6,7 +6,8 @@ from django.http import HttpResponse, JsonResponse
 from django.middleware.csrf import get_token
 from django.shortcuts import render
 from django.urls import reverse
-from django.utils.html import escape, strip_tags
+from django.utils.html import format_html
+from django.utils.safestring import mark_safe
 from django.views.decorators.http import require_GET, require_POST
 
 from .service_client import ChatbotServiceClient, ChatbotServiceError
@@ -50,7 +51,7 @@ def send_chat(request):
             status=502,
         )
 
-    reply_text = strip_tags(response_payload.get("response", "No response"))
+    reply_html = response_payload.get("response") or "<p>No response</p>"
     suggested_prompts = response_payload.get("suggested_prompts", [])
     suggested_prompt_html = generate_suggested_prompt_buttons(
         suggested_prompts,
@@ -58,10 +59,12 @@ def send_chat(request):
         post_url=reverse("send_chat"),
     )
 
-    html = f"""
-        <div class="message agent"><span class="message-author">Oakley</span>: {escape(reply_text)}</div>
-        <div id="suggested-prompts" hx-swap-oob="true">{suggested_prompt_html}</div>
-    """
+    html = format_html(
+        '<div class="message agent"><span class="message-author">Oakley</span>: {}</div>'
+        '<div id="suggested-prompts" hx-swap-oob="true">{}</div>',
+        mark_safe(reply_html),
+        mark_safe(suggested_prompt_html),
+    )
     return HttpResponse(html)
 
 

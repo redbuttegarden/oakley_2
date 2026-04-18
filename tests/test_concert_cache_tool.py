@@ -18,7 +18,10 @@ SAMPLE_CONCERTS = [
         "name": "Indigo Girls",
         "startTime": "2025-08-20T01:30:00Z",
         "doorsOpenTime": "2025-08-20T00:30:00Z",
+        "status": "notOnSale",
         "statusMsg": "On Sale",
+        "onSaleTime": "2025-08-01T16:00:00Z",
+        "preSaleStartTime": "2025-07-30T16:00:00Z",
         "performers": [
             {
                 "name": "Indigo Girls",
@@ -68,6 +71,15 @@ class ConcertCacheSearchToolTests(unittest.TestCase):
         self.assertEqual(result.results[0].performers[0]["name"], "Indigo Girls")
         self.assertNotIn("bio", result.results[0].performers[0])
         self.assertFalse(result.results[0].is_sold_out)
+        self.assertEqual(result.results[0].status_code, "notOnSale")
+        self.assertEqual(
+            result.results[0].on_sale_time.isoformat(),
+            "2025-08-01T10:00:00-06:00",
+        )
+        self.assertEqual(
+            result.results[0].pre_sale_start_time.isoformat(),
+            "2025-07-30T10:00:00-06:00",
+        )
 
     def test_get_upcoming_concerts_returns_soonest_concert_first(self) -> None:
         with patch.object(concert_tool_module, "load_concert_cache", return_value=SAMPLE_CONCERTS):

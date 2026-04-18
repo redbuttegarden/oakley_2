@@ -68,7 +68,19 @@
     userInputDiv.classList.add("message", "user");
     userInputDiv.innerHTML = `<span class="message-author">You</span>: ${chatInput}`;
     chatOutputInner.appendChild(userInputDiv);
+
+    if (shouldShowOfficialSiteLookupStatus(chatInput)) {
+      const statusDiv = document.createElement("div");
+      statusDiv.classList.add("message", "agent", "status-message");
+      statusDiv.innerHTML =
+        "<span class=\"message-author\">Oakley</span>: I&apos;m checking the official Red Butte Garden website for that. This may take a little longer.";
+      chatOutputInner.appendChild(statusDiv);
+    }
     setTimeout(scrollToBottom, 50);
+  }
+
+  function shouldShowOfficialSiteLookupStatus(chatInput) {
+    return /\b(member\s+pre-?sale|pre-?sale|public\s+on-?sale|public\s+sale|on-?sale|tickets?\s+(?:go|are)\s+on sale)\b/i.test(chatInput);
   }
 
   function scrollToBottom() {

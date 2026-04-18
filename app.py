@@ -154,6 +154,12 @@ async def chat(
                     "What else can you help me with?",
                     "Tell me what concerts are going on.",
                 ],
+                "messages": [
+                    {
+                        "kind": "final",
+                        "response": "Testing",
+                    }
+                ],
             }
         )
 
@@ -163,6 +169,7 @@ async def chat(
         data: dict = {
             "response": response["response"],
             "suggested_prompts": response["suggested_prompts"],
+            "messages": response.get("messages", []),
         }
         asyncio.create_task(
             save_conversation(

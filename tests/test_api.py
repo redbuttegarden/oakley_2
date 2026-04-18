@@ -90,6 +90,7 @@ class ApiEndpointTests(unittest.TestCase):
         self.assertEqual(chat_response.status_code, 200)
         self.assertEqual(chat_response.json()["response"], "Testing")
         self.assertEqual(len(chat_response.json()["suggested_prompts"]), 3)
+        self.assertEqual(chat_response.json()["messages"][0]["kind"], "final")
 
     def test_chat_requires_message_and_session_uuid(self) -> None:
         self.client.post("/register", data={"username": "erin", "password": "garden123"})
